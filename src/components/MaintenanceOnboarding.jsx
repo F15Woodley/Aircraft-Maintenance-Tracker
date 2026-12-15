@@ -468,6 +468,7 @@ function Plan({ aircraft, company, onApproved, initialEvent }) {
       {history &&
         (book ? (
           <Ledger
+            refresh={() => Z((n) => n + 1)}
             {...{ book, aircraft, events, rows, parts }}
             inspect={(id) => {
               I(id);
@@ -1510,11 +1511,26 @@ function Journal({ event, after, start, aircraft, providers }) {
 
 const usd = (n) =>
   Number(n).toLocaleString("en-US", { style: "currency", currency: "USD" });
-function Ledger({ book, aircraft, events, rows, parts, inspect }) {
+function Ledger({ refresh, book, aircraft, events, rows, parts, inspect }) {
   const [group, G] = useState("All"),
     [query, Q] = useState("");
+  const [year, Y] = useState("All years"),
+    [editing, D] = useState(null);
+  const flights = book.flights || [];
+  const years = [
+    ...new Set(
+      [
+        ...book.rows.map((r) => r.entry.date?.slice(0, 4)),
+        ...flights.map((f) => f.yr),
+      ].filter(Boolean),
+    ),
+  ]
+    .sort()
+    .reverse();
   const groups = [
     "All",
+    "Logbook",
+    "Other",
     "Airframe",
     "Left engine",
     "Right engine",
@@ -1528,13 +1544,16 @@ function Ledger({ book, aircraft, events, rows, parts, inspect }) {
       const e = events.find((x) => String(x.id) === r.event_key);
       const p = rows.find((x) => String(x.event_id) === r.event_key) || e || {};
       const c = parts.find((x) => x.id === p.component_id);
-      const name = p.item_name
-        ? displayName(p, parts)
-        : r.title || "Archived item";
+      const name = r.entry.area
+        ? r.entry.item
+        : p.item_name
+          ? displayName(p, parts)
+          : r.title || "Archived item";
       const type = c?.component_type,
         position = c?.position?.trim().toLowerCase();
       const tags = [];
-      if (type === "engine")
+      if (r.entry.area) tags.push(r.entry.area, "Logbook");
+      else if (type === "engine")
         tags.push(position ? cap(position) + " engine" : "Engine");
       else if (type === "propeller" || /propeller/i.test(name))
         tags.push("Propellers");
@@ -1574,13 +1593,44 @@ function Ledger({ book, aircraft, events, rows, parts, inspect }) {
     })
     .filter(
       (i) =>
+        (year === "All years" || i.x.date?.slice(0, 4) === year) &&
         (group === "All" || i.tags.includes(group)) &&
         i.cells.join(" ").toLowerCase().includes(query.trim().toLowerCase()),
     );
   const total =
     items.reduce((a, i) => a + Math.round(Number(i.x.cost || 0) * 100), 0) /
     100;
-  const title = aircraft.tail_number + " · Maintenance history · " + group;
+  const title =
+    aircraft.tail_number + " · Maintenance history · " + group + " · " + year;
+  const usage = flights.filter((f) => year === "All years" || f.yr === year);
+  const hours = usage.reduce((a, f) => a + Number(f.hours), 0);
+  const incomplete =
+    usage.some((f) => f.missing > 0) || flights.some((f) => !f.yr);
+  const priced = items.filter((i) => i.x.cost != null);
+  const rate =
+    hours > 0 && !incomplete && priced.length
+      ? usd(total / hours)
+      : "Unavailable";
+  const summary =
+    priced.length +
+    " of " +
+    items.length +
+    " priced · " +
+    hours.toFixed(2) +
+    " logged hours · " +
+    rate +
+    " per flight hour";
+  const breakdown = [...new Set(items.map((i) => i.tags[0]))].map((tag) => {
+    const entries = priced.filter((i) => i.tags[0] === tag);
+    return (
+      tag +
+      ": " +
+      (entries.length
+        ? usd(entries.reduce((a, i) => a + Number(i.x.cost), 0))
+        : "No costs entered")
+    );
+  });
+
   const columns = [
     "Date",
     "Group",
@@ -1632,6 +1682,7 @@ function Ledger({ book, aircraft, events, rows, parts, inspect }) {
       "body{font:12pt system-ui}p{break-inside:avoid;border-top:1px solid #aaa;padding-top:10px;white-space:pre-wrap;overflow-wrap:anywhere}",
     );
     add("h2", title);
+    add("p", [summary, ...breakdown].join("\n"));
     add("b", items.length + " records · Recorded costs " + usd(total));
     items.forEach((i) =>
       add(
@@ -1647,7 +1698,31 @@ function Ledger({ book, aircraft, events, rows, parts, inspect }) {
   }
   return (
     <section>
-      <h3>{title}</h3>
+      <h3 id="mxLedgerTitle">{title}</h3>
+      {editing ? (
+        <OneOff
+          key={editing.event_key || "new"}
+          {...{ aircraft, book, refresh }}
+          row={editing}
+          cancel={() => D(null)}
+        />
+      ) : (
+        <button type="button" className="primary-button" onClick={() => D({})}>
+          + Add logbook entry
+        </button>
+      )}
+      <label style={{ display: "block", marginTop: 16 }}>
+        Reporting year
+        <select
+          className="input"
+          value={year}
+          onChange={(e) => Y(e.target.value)}
+        >
+          {["All years", ...years].map((y) => (
+            <option key={y}>{y}</option>
+          ))}
+        </select>
+      </label>
       <div className="mpbar">
         {groups.map((g) => (
           <button
@@ -1669,9 +1744,21 @@ function Ledger({ book, aircraft, events, rows, parts, inspect }) {
         value={query}
         onChange={(e) => Q(e.target.value)}
       />
-      <p>
-        {items.length} records · Recorded costs {usd(total)}
-      </p>
+      <div className="mpgroup" style={{ marginTop: 16 }}>
+        <b>
+          {items.length} records ·{" "}
+          {priced.length ? usd(total) : "No costs entered"}
+        </b>
+        <p>{summary}</p>
+        <small>
+          Filtered costs divided by all logged flight hours for this aircraft
+          and period.{" "}
+          {incomplete ? "Some flight dates or hours are missing." : ""}
+        </small>
+        {breakdown.map((t) => (
+          <div key={t}>{t}</div>
+        ))}
+      </div>
       <small>
         Latest version of each entry. Costs exclude blank amounts. Exports
         include the filtered records.
@@ -1717,6 +1804,17 @@ function Ledger({ book, aircraft, events, rows, parts, inspect }) {
           </small>
           <p>{x.work}</p>
           {r.reason && <small>Correction: {r.reason}</small>}
+          {x.area && (
+            <Versions
+              aircraft={aircraft}
+              row={r}
+              disabled={!!editing}
+              edit={() => {
+                D(r);
+                document.getElementById("mxLedgerTitle")?.scrollIntoView();
+              }}
+            />
+          )}
           {e?.status === "active" && (
             <button
               type="button"
@@ -1729,5 +1827,258 @@ function Ledger({ book, aircraft, events, rows, parts, inspect }) {
         </article>
       ))}
     </section>
+  );
+}
+
+function manual(aircraft, op, payload) {
+  return read(db.rpc("mx_oneoff", { aid: String(aircraft.id), op, payload }));
+}
+function OneOff({ aircraft, book, row, cancel, refresh }) {
+  const [id] = useState(() => row.event_key?.slice(7) || crypto.randomUUID());
+  const [busy, B] = useState(false),
+    [err, M] = useState("");
+  const x = row.entry || {};
+  const [amount, A] = useState(Number(x.cost || 0));
+  async function save(e) {
+    e.preventDefault();
+    const f = new FormData(e.currentTarget);
+    B(true);
+    M("");
+    try {
+      const files = f.getAll("docs").filter((file) => file.name);
+      if (files.length > 8 || files.reduce((n, f) => n + f.size, 0) > 12582912)
+        throw Error("Choose up to 8 files totaling 12 MB or less.");
+      f.delete("docs");
+      await manual(aircraft, row.entry ? "correct" : "add", {
+        ...Object.fromEntries(f),
+        id,
+        version: row.seq,
+        verified: true,
+        files: await Promise.all(files.map(attachment)),
+      });
+      cancel();
+      refresh();
+    } catch (error) {
+      M(error.message);
+      B(false);
+    }
+  }
+  return (
+    <form
+      className="mpgroup"
+      onSubmit={save}
+      onChange={(e) => {
+        const f = new FormData(e.currentTarget);
+        A(
+          ["parts", "labor", "other"].reduce(
+            (n, k) => n + Math.round(Number(f.get(k)) * 100),
+            0,
+          ) / 100,
+        );
+      }}
+    >
+      <fieldset disabled={busy} style={{ border: 0, minWidth: 0 }}>
+        <h3>
+          {row.entry ? "Correct entry" : "Add logbook entry"} ·{" "}
+          {aircraft.tail_number}
+        </h3>
+        <small>
+          For one-time work or historical records. This does not change aircraft
+          meters or reset any scheduled item. Enter each expense only once.
+        </small>
+        <div className="form-grid">
+          <label>
+            Date performed
+            <input
+              className="input"
+              required
+              name="date"
+              type="date"
+              defaultValue={x.date}
+            />
+          </label>
+          <label>
+            Component
+            <select
+              className="input"
+              name="area"
+              defaultValue={x.area || ""}
+              required
+            >
+              <option value="">Choose component</option>
+              {[
+                "Airframe",
+                "Left engine",
+                "Right engine",
+                "Propellers",
+                "Avionics",
+                "Other",
+              ].map((t) => (
+                <option key={t}>{t}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Item
+            <input
+              className="input"
+              required
+              name="item"
+              defaultValue={x.item}
+              placeholder="e.g. Tire replacement"
+            />
+          </label>
+          <label>
+            Mechanic or shop
+            <input
+              className="input"
+              name="provider"
+              list="oneProviders"
+              defaultValue={x.provider}
+            />
+          </label>
+          <datalist id="oneProviders">
+            {book.providers.map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </datalist>
+          {["tach", "total", "parts", "labor", "other"].map((k, i) => (
+            <label key={k}>
+              {
+                [
+                  "Tach",
+                  "Airframe total time",
+                  "Parts ($)",
+                  "Labor ($)",
+                  "Other ($)",
+                ][i]
+              }
+              <input
+                className="input"
+                name={k}
+                type="number"
+                min="0"
+                step={i < 2 ? "any" : "0.01"}
+                defaultValue={x[k] ?? ""}
+              />
+            </label>
+          ))}
+        </div>
+        <p>Total · {usd(amount)}</p>
+        <label>
+          Work performed and notes
+          <textarea
+            className="input"
+            name="work"
+            required
+            defaultValue={x.work}
+          />
+        </label>
+        {row.entry && (
+          <label>
+            Reason for correction
+            <input className="input" required name="reason" />
+          </label>
+        )}
+        <label>
+          Photos or invoices · PDF, JPEG or PNG · 8 files, 12 MB total
+          <input
+            className="input"
+            type="file"
+            multiple
+            name="docs"
+            accept="application/pdf,image/jpeg,image/png"
+          />
+        </label>
+        <small>Earlier attachments remain under Versions &amp; files.</small>
+        <label>
+          <input type="checkbox" required /> I checked this entry against the
+          work record.
+        </label>
+        {err && <p role="alert">{err}</p>}
+        <div className="mpbar">
+          <button className="primary-button">
+            {busy
+              ? "Saving…"
+              : row.entry
+                ? "Save correction"
+                : "Save logbook entry"}
+          </button>
+          <button type="button" className="secondary-button" onClick={cancel}>
+            Cancel
+          </button>
+        </div>
+      </fieldset>
+    </form>
+  );
+}
+function Versions({ aircraft, row, edit, disabled }) {
+  const [versions, V] = useState([]),
+    [error, M] = useState("");
+  const id = row.event_key.slice(7);
+  async function download(seq) {
+    try {
+      const files = await manual(aircraft, "files", { id, seq });
+      for (const f of files) {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(
+          new Blob([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))], {
+            type: "application/octet-stream",
+          }),
+        );
+        a.download = f.name;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+      }
+    } catch (e) {
+      M(e.message);
+    }
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="secondary-button"
+        disabled={disabled}
+        onClick={edit}
+      >
+        Correct entry
+      </button>
+      <details
+        onToggle={(e) => {
+          if (e.currentTarget.open)
+            manual(aircraft, "versions", { id })
+              .then(V)
+              .catch((e) => M(e.message));
+        }}
+      >
+        <summary>Versions &amp; files</summary>
+        {error && <p role="alert">{error}</p>}
+        {versions.map(({ seq, entry, at, by, reason, files }) => (
+          <div className="mpentry" key={seq}>
+            <b>
+              {seq === row.seq ? "Current" : "Earlier"} · {by} ·{" "}
+              {new Date(at).toLocaleString()}
+            </b>
+            <p>
+              {Object.entries(entry)
+                .filter(([, v]) => v != null && v !== "")
+                .map(([k, v]) => cap(k) + ": " + v)
+                .join(" · ")}
+            </p>
+            {reason && <small>{reason}</small>}
+            {files > 0 && (
+              <button
+                className="secondary-button"
+                type="button"
+                onClick={() => download(seq)}
+              >
+                Download files ({files})
+              </button>
+            )}
+          </div>
+        ))}
+      </details>
+    </>
   );
 }
