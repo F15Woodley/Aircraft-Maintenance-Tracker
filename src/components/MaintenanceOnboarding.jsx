@@ -29,7 +29,7 @@ export default function MaintenanceOnboarding({
   );
 }
 function Plan({ aircraft, company, onApproved, initialEvent }) {
-  const [history, H] = useState(false);
+  const [history, H] = useState(0);
   const [book, K] = useState(null);
   const [fault, X] = useState("");
   const [revision, Z] = useState(0);
@@ -445,13 +445,13 @@ function Plan({ aircraft, company, onApproved, initialEvent }) {
         </p>
       )}
       <div className="mpbar">
-        {["Schedule", "Maintenance history"].map((label, i) => (
+        {["Schedule", "Maintenance history", "Components"].map((label, i) => (
           <button
             type="button"
             className="secondary-button"
             key={label}
-            aria-pressed={history === !!i}
-            onClick={() => H(!!i)}
+            aria-pressed={history === i}
+            onClick={() => H(i)}
           >
             {label}
           </button>
@@ -465,20 +465,37 @@ function Plan({ aircraft, company, onApproved, initialEvent }) {
           </button>
         </p>
       )}
-      {history &&
+      {history === 2 && (
+        <Lifecycle
+          {...{ aircraft, parts, rows, book, setup }}
+          openSetup={() => {
+            H(0);
+            O(true);
+            I(null);
+            setTimeout(() => {
+              const el = document.getElementById("mxEquipment");
+              if (el) {
+                el.open = true;
+                el.scrollIntoView();
+              }
+            }, 50);
+          }}
+        />
+      )}
+      {history === 1 &&
         (book ? (
           <Ledger
             refresh={() => Z((n) => n + 1)}
             {...{ book, aircraft, events, rows, parts }}
             inspect={(id) => {
               I(id);
-              H(false);
+              H(0);
             }}
           />
         ) : (
           !fault && <p>Loading history…</p>
         ))}
-      <div hidden={history}>
+      <div hidden={history !== 0}>
         <Schedule
           rows={rows}
           parts={parts}
@@ -613,7 +630,7 @@ function Plan({ aircraft, company, onApproved, initialEvent }) {
                 </button>
               </p>
             ))}
-            <details open={!!draft.id}>
+            <details id="mxEquipment" open={!!draft.id}>
               <summary>Add or edit installed equipment</summary>
               <div className="form-grid">
                 {choice(
@@ -2080,5 +2097,423 @@ function Versions({ aircraft, row, edit, disabled }) {
         ))}
       </details>
     </>
+  );
+}
+const identity = (c) => [c.position, c.make, c.model, c.serial_number];
+function projection(d, a) {
+  const num = (k) => (d[k] == null || d[k] === "" ? null : Number(d[k]));
+  const raw = a[d.basis],
+    meter = raw == null || raw === "" ? null : Number(raw);
+  const manual = d.basis === "manual",
+    delta = manual
+      ? 0
+      : meter == null || num("meter") == null
+        ? null
+        : meter - num("meter");
+  const hours =
+    num("hours") == null || delta == null || delta < 0
+      ? null
+      : num("hours") + delta;
+  const left =
+    hours != null && num("limit") > 0
+      ? Math.round((num("limit") - hours) * 100) / 100
+      : null;
+  const end =
+    d.overhaul && num("months") ? due(d.overhaul, num("months"), false) : null;
+  const now = new Date(),
+    today = new Date(+now - now.getTimezoneOffset() * 60000)
+      .toISOString()
+      .slice(0, 10);
+  const days = end ? day(end) - day(today) : null;
+  const rate =
+    num("cost") != null && num("limit") > 0 ? num("cost") / num("limit") : null;
+  return {
+    hours,
+    left,
+    end,
+    days,
+    rate,
+    manual,
+    hit: (left != null && left <= 0) || (days != null && days <= 0),
+  };
+}
+function Lifecycle({ aircraft, parts, rows, book, setup, openSetup }) {
+  const [records, R] = useState(null),
+    [err, M] = useState(""),
+    [busy, B] = useState(false),
+    [edit, E] = useState(null);
+  async function load(payload = null) {
+    B(true);
+    M("");
+    try {
+      const data = await read(
+        db.rpc("mx_lifecycle", { aid: String(aircraft.id), payload }),
+      );
+      R(data);
+      E(null);
+    } catch (e) {
+      M(e.message);
+    } finally {
+      B(false);
+    }
+  }
+  useEffect(() => {
+    load();
+  }, [aircraft.id]);
+  const units = parts.flatMap((c) => {
+    const slots = ["unit"];
+    if (
+      c.component_type === "engine" &&
+      (setup["mag_" + c.id] ||
+        rows.some(
+          (p) => p.component_id === c.id && /^m0:mag-/.test(p.plan_code),
+        ) ||
+        records?.some(
+          (r) => r.component_key === String(c.id) && r.slot !== "unit",
+        ))
+    )
+      slots.push("left", "right");
+    return slots.map((slot) => {
+      const mag = slot !== "unit",
+        key = c.id + ":" + slot;
+      const versions = (records || []).filter(
+        (r) => r.component_key === String(c.id) && r.slot === slot,
+      );
+      const last = versions[0],
+        changed =
+          last &&
+          JSON.stringify(last.details.identity) !== JSON.stringify(identity(c));
+      const d = changed ? {} : last?.details || {};
+      const label = [
+        c.position,
+        cap(c.component_type),
+        c.model,
+        mag ? cap(slot) + " magneto" : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const ids = rows
+        .filter(
+          (p) =>
+            p.component_id === c.id &&
+            p.event_id &&
+            (mag
+              ? p.plan_code?.startsWith("m0:mag-" + slot + ":")
+              : !/^m0:mag/.test(p.plan_code)),
+        )
+        .map((p) => String(p.event_id));
+      const logs = book?.rows.filter((r) => ids.includes(r.event_key)) || [];
+      return {
+        c,
+        slot,
+        key,
+        versions,
+        last,
+        changed,
+        d,
+        label,
+        logs,
+        mag,
+        ...projection(d, aircraft),
+      };
+    });
+  });
+  const priced = units.filter((u) => u.rate != null);
+  return (
+    <section>
+      <h3>Components · {aircraft.tail_number}</h3>
+      <small>
+        Planning estimates only. Enter verified intervals for each unit. These
+        targets do not change the maintenance schedule or aircraft meters.
+      </small>
+      {err && (
+        <p role="alert">
+          {err}{" "}
+          {!records && (
+            <button type="button" onClick={() => load()}>
+              Retry
+            </button>
+          )}
+        </p>
+      )}
+      {!records ? (
+        busy && "Loading components…"
+      ) : (
+        <>
+          <div className="mpgroup">
+            <b>
+              Hourly reserve ·{" "}
+              {priced.length
+                ? usd(priced.reduce((n, u) => n + u.rate, 0)) + "/hr"
+                : "Not configured"}
+            </b>
+            <small>
+              {priced.length} of {units.length} units included · Estimated cost
+              ÷ target hours. Assumes one unit hour per flight hour. Calendar
+              limits may occur earlier. Exclude costs already covered by another
+              unit.
+            </small>
+          </div>
+          <div className="mpbar">
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={!!edit}
+              onClick={openSetup}
+            >
+              Add or edit installed equipment
+            </button>
+          </div>
+          {!parts.length && <p>Add installed equipment to start tracking.</p>}
+          {units.map(
+            ({
+              c,
+              slot,
+              key,
+              versions,
+              last,
+              changed,
+              d,
+              label,
+              logs,
+              mag,
+              hours,
+              left,
+              end,
+              days,
+              rate,
+              manual,
+              hit,
+            }) => (
+              <article
+                key={key}
+                className="mpgroup"
+                style={{ marginBottom: 12, overflowWrap: "anywhere" }}
+              >
+                <b>{label}</b>
+                <small>
+                  {mag ? d.make : c.make} · S/N{" "}
+                  {(mag ? d.serial : c.serial_number) || "unknown"} · Installed{" "}
+                  {d.installed || "unknown"}
+                </small>
+                {changed && (
+                  <p>
+                    Equipment identity changed. Verify prior snapshots before
+                    entering a new baseline.
+                  </p>
+                )}
+                {hit && (
+                  <strong style={{ color: "#ffc084" }}>
+                    Planning target reached
+                  </strong>
+                )}
+                <div className="form-grid">
+                  <div>
+                    <small>Time since overhaul</small>
+                    {hours == null ? "Unknown" : hours.toFixed(1) + " h"}
+                    <small>
+                      {manual
+                        ? "As of " + (d.asof || "unknown")
+                        : d.basis === "current_tach"
+                          ? "Aircraft tach"
+                          : d.basis === "total_time"
+                            ? "Airframe time"
+                            : "Baseline needed"}
+                    </small>
+                  </div>
+                  <div>
+                    <small>Hour target · {d.limit || "—"}</small>
+                    {left == null
+                      ? "Unknown"
+                      : Math.abs(left) + (left < 0 ? " h past" : " h left")}
+                    {manual && left != null && <small>At baseline date</small>}
+                  </div>
+                  <div>
+                    <small>Calendar target</small>
+                    {end || "Unknown"}
+                    {days != null && (
+                      <small>
+                        {Math.abs(days)} days {days < 0 ? "past" : "left"}
+                      </small>
+                    )}
+                  </div>
+                  <div>
+                    <small>Estimated cost · {d.cost ? usd(d.cost) : "—"}</small>
+                    {rate == null ? "Reserve unknown" : usd(rate) + "/hr"}
+                  </div>
+                </div>
+                {d.hours && hours == null && (
+                  <p>
+                    Check the selected meter and baseline. No hours estimated.
+                  </p>
+                )}
+                {d.notes && <p>{d.notes}</p>}
+                {edit === key ? (
+                  <LifeForm
+                    error={err}
+                    {...{ d, mag, aircraft, busy }}
+                    cancel={() => E(null)}
+                    save={(details) =>
+                      load({
+                        component: c.id,
+                        slot,
+                        rev: last?.rev || 0,
+                        identity: identity(c),
+                        details,
+                      })
+                    }
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!!edit}
+                    className="secondary-button"
+                    onClick={() => {
+                      E(key);
+                      M("");
+                    }}
+                  >
+                    {d.basis ? "Edit lifecycle" : "Set up lifecycle"}
+                  </button>
+                )}
+                <details>
+                  <summary>
+                    Linked service history ·{" "}
+                    {book ? logs.length : "Unavailable"}
+                  </summary>
+                  <small>
+                    Scheduled records linked to this equipment position. Verify
+                    serial numbers for earlier installations. One-time entries
+                    remain in Maintenance history.
+                  </small>
+                  {logs.map((r) => (
+                    <p key={r.event_key + ":" + r.root}>
+                      {r.entry.date || "Undated"} · {r.title} · Tach{" "}
+                      {r.entry.tach ?? "—"} {r.entry.work}
+                    </p>
+                  ))}
+                </details>
+                {!!versions.length && (
+                  <details>
+                    <summary>Saved snapshots · {versions.length}</summary>
+                    {versions.map((v) => (
+                      <p key={v.rev}>
+                        {new Date(v.recorded).toLocaleString()} ·{" "}
+                        {Object.entries(v.details)
+                          .filter(([, val]) => val)
+                          .map(([k, val]) => k + ": " + val)
+                          .join(" · ")}
+                      </p>
+                    ))}
+                  </details>
+                )}
+              </article>
+            ),
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+function LifeForm({ d, mag, aircraft, busy, cancel, save, error }) {
+  const [basis, S] = useState(d.basis || "manual");
+  function field(k, label, type = "number") {
+    return (
+      <label key={k}>
+        {label}
+        <input
+          className="input"
+          name={k}
+          type={type}
+          min={
+            type === "number"
+              ? k === "months"
+                ? 1
+                : k === "limit"
+                  ? 0.01
+                  : 0
+              : undefined
+          }
+          step={type === "number" ? (k === "months" ? 1 : 0.01) : undefined}
+          defaultValue={d[k] ?? ""}
+        />
+      </label>
+    );
+  }
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        save(Object.fromEntries(new FormData(e.currentTarget)));
+      }}
+    >
+      <p>
+        Leave unknown values blank. Use the meter reading from the same date as
+        the recorded hours since overhaul.
+      </p>
+      <div className="form-grid">
+        {mag && field("make", "Magneto make / model", "text")}
+        {mag && field("serial", "Magneto serial", "text")}
+        {field("installed", "Installation date", "date")}
+        {field("overhaul", "Overhaul or new date", "date")}
+        {field("asof", "Baseline date", "date")}
+        {field("hours", "Hours since overhaul at baseline")}
+        <label>
+          Time basis
+          <select
+            className="input"
+            name="basis"
+            value={basis}
+            onChange={(e) => S(e.target.value)}
+          >
+            <option value="manual">Manual snapshot</option>
+            <option value="current_tach">Aircraft tach</option>
+            <option value="total_time">Airframe total time</option>
+          </select>
+        </label>
+        {basis !== "manual" && (
+          <label key={basis}>
+            Baseline meter (now {aircraft[basis] ?? "unknown"})
+            <input
+              name="meter"
+              type="number"
+              step="any"
+              min="0"
+              className="input"
+              defaultValue={basis === d.basis ? d.meter : ""}
+            />
+          </label>
+        )}
+        {field("limit", "Target hours since overhaul")}
+        {field("months", "Months from overhaul or new")}
+        {field("cost", "Estimated overhaul / replacement ($)")}
+      </div>
+      <small>
+        Automatic estimates add the selected meter change to baseline hours. Use
+        manual mode if the meter changed or does not track this unit.
+      </small>
+      <label>
+        Reference and notes
+        <textarea name="notes" className="input" defaultValue={d.notes} />
+      </label>
+      <label>
+        <input type="checkbox" required /> I verified the component, time basis
+        and entered targets.
+      </label>
+      {error && <p role="alert">{error}</p>}
+      <div className="mpbar">
+        <button disabled={busy} className="primary-button">
+          Save lifecycle
+        </button>
+        <button
+          disabled={busy}
+          type="button"
+          className="secondary-button"
+          onClick={cancel}
+        >
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }
