@@ -212,7 +212,7 @@ function Plan({ aircraft, company, onApproved }) {
           )}{" "}
           <strong>
             {p.plan_code?.startsWith("m0:")
-              ? clean(p, parts).split(" — ")[0]
+              ? displayName(p, parts).split(" — ")[0]
               : p.item_name}
           </strong>
           {edit
@@ -232,6 +232,7 @@ function Plan({ aircraft, company, onApproved }) {
         </span>
         <details>
           <summary>View details</summary>
+          {scope(p)&&<p>{scope(p)}</p>}
           {p.applicability_text}{" "}
           {/^https?:\/\//i.test(p.source_url) && (
             <a
@@ -327,10 +328,11 @@ function Plan({ aircraft, company, onApproved }) {
               </form>
             </details>
           )}
+        {r.selected && p.requirement_kind==="manufacturer" && <Preview p={p} r={r} meter={aircraft.current_tach}/>}
         {r.selected && (
           <>
             <p>
-              Leave unknown history blank. Both limits apply when shown;
+              {scope(p)} Leave unknown history blank. Both limits apply when shown;
               whichever comes first.
             </p>
             <div className="form-grid">
@@ -390,7 +392,7 @@ function Plan({ aircraft, company, onApproved }) {
                 <input
                   className="input"
                   value={r.reason || ""}
-                  placeholder="Review notes (required for AD or exclusion)"
+                  placeholder="Maintenance notes (required for AD or exclusion)"
                   onChange={(e) => change("reason", e.target.value)}
                 />
                 <button
@@ -436,7 +438,7 @@ function Plan({ aircraft, company, onApproved }) {
             Close details
           </button>
           <p>
-            {clean(linked || event, parts)} · Last completed:{" "}
+            {displayName(linked || event, parts)} · Last completed:{" "}
             {event.last_completed_date || "—"}{" "}
             {event.last_completed_tach != null
               ? "Tach " + event.last_completed_tach
@@ -890,7 +892,7 @@ function Schedule({
         groups[filter].map((e) => (
           <div className="mpline" key={e.id}>
             <div>
-              <b>{clean(e.proposal || e, parts)}</b>
+              <b>{displayName(e.proposal || e, parts)}</b>
               {e.proposal && (
                 <small>
                   <Kind p={e.proposal} />
@@ -987,4 +989,25 @@ function ownerDue(e, r, tach, today) {
       .filter(Boolean)
       .join(" · "),
   };
+}
+
+function displayName(p,parts){
+ const name=clean(p,parts)
+ if(p.plan_code?.startsWith("m0:50:"))return name.replace("50-hour engine service","Recurring 50-hour engine inspection")
+ if(p.plan_code?.startsWith("m0:100:"))return name.replace("100-hour engine service","100-hour / annual engine inspection")
+ return name
+}
+function scope(p){
+ const key=p.plan_code?.split(":")
+ if(key?.[0]!=="m0")return ""
+ if(key[1]==="50")return "M-0 §6-4.3 · Recurring inspection, separate from initial service. Record only if the inspection is documented."
+ if(key[1]==="100")return "M-0 §6-4.4 · 100 hours or annually. The date is a 12-month planning reminder. This entry does not update the aircraft annual."
+ if(key[1].startsWith("oil-"))return "Oil service only. This does not reset the inspection or the other engine."
+ return ""
+}
+function Preview({p,r,meter}){
+ const now=new Date()
+ const today=new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,10)
+ const plan=ownerDue({last_completed_date:r.date,last_completed_tach:r.tach===""?null:r.tach},{h:Number(p.interval_hours),m:Number(p.interval_months)},meter,today)
+ return <small style={{clear:"both",paddingTop:6}}>Reference countdown · {plan?.left||"Awaiting history"}{plan?.missing&&plan.left?" · Incomplete data":""}</small>
 }
