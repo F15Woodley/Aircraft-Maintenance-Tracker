@@ -1,1013 +1,2235 @@
-import { useState, useEffect } from "react";
-import { supabase as db } from "../supabaseClient";
-import { suggestions, due } from "../lib/maintenancePlan";
+import MaintenanceOnboarding from "./MaintenanceOnboarding";
+import { useEffect, useMemo, useState } from "react";
+import { supabase } from "../supabaseClient";
+import "../App.css";
 
-const empty = {
-  component_type: "engine",
-  position: "",
+export default function AircraftTrackerScreen() {
+  const [aircraft, setAircraft] = useState([]);
+  const [session, setSession] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [company, setCompany] = useState(null);
+  const [selectedAircraft, setSelectedAircraft] = useState(null);
+  const [discrepancies, setDiscrepancies] = useState([]);
+  const [maintenanceEvents, setMaintenanceEvents] = useState([]);
+  const [documents, setDocuments] = useState([]);
+  const [uploadingDocument, setUploadingDocument] = useState(false);
+  const [showDiscrepancyForm, setShowDiscrepancyForm] = useState(false);
+  const [showMaintenanceForm, setShowMaintenanceForm] = useState(false);
+  const [showAircraftForm, setShowAircraftForm] = useState(false);
+  const [flightLogs, setFlightLogs] = useState([]);
+  const [showFlightForm, setShowFlightForm] = useState(false);
+  const [savingFlight, setSavingFlight] = useState(false);
+  const [selectedFlightLog, setSelectedFlightLog] = useState(null);
+  const [editingFlightId, setEditingFlightId] = useState(null);
+  const [showFlightDetails, setShowFlightDetails] = useState(false);
+  const [addFlightDiscrepancy, setAddFlightDiscrepancy] = useState(false);
+  const [aircraftToDelete, setAircraftToDelete] = useState("");
+  const [fleetStatusMap, setFleetStatusMap] = useState({});
+  const [completionId,setCompletionId]=useState(null);
+  const [activeView, setActiveView] = useState("fleet");
+  const [selectedMaintenanceAircraft, setSelectedMaintenanceAircraft] = useState(null);
+
+  const [flightDiscrepancyForm, setFlightDiscrepancyForm] = useState({
+    title: "",
+    description: "",
+    category: "other",
+    severity: "yellow",
+    is_grounding: false,
+  });
+  
+  const [flightForm, setFlightForm] = useState({
+    pilot: "",
+    copilot: "",
+    flight_date: "",
+    departure: "",
+    destination: "",
+    hobbs_out: "",
+    hobbs_in: "",
+    tach_out: "",
+    tach_in: "",
+    flight_time: "",
+    landings: "",
+    notes: "",
+  });
+
+  const [form, setForm] = useState({
+    tail_number: "",
+    make: "",
+    model: "",
+    serial_number: "",
+    current_tach: "",
+    total_time: "",
+    flightaware_url: "",
+  });
+
+  const [discrepancyForm, setDiscrepancyForm] = useState({
+    title: "",
+    description: "",
+    category: "other",
+    severity: "yellow",
+    is_grounding: false,
+    flight_log_id: null,
+  });
+
+  const [maintenanceForm, setMaintenanceForm] = useState({
+    item_name: "",
+    category: "maintenance",
+    component: "airframe",
+    item_type: "inspection",
+    interval_type: "hours",
+    last_completed_date: "",
+    last_completed_tach: "",
+    interval_hours: "",
+    interval_months: "",
+    due_tach: "",
+    due_date: "",
+    warning_percent: "5",
+    notes: "",
+  });
+
+ const [editingAircraftId, setEditingAircraftId] = useState(null);
+
+const [editAircraftForm, setEditAircraftForm] = useState({
+  tail_number: "",
   make: "",
   model: "",
   serial_number: "",
-  oil_system: "unknown",
-};
-async function read(request) {
-  const { data, error } = await request;
-  if (error) throw error;
-  return data;
-}
-export default function MaintenanceOnboarding({
-  aircraft,
-  company,
-  onApproved,
-}) {
-  return <Plan key={aircraft.id} {...{ aircraft, company, onApproved }} />;
-}
-function Plan({ aircraft, company, onApproved }) {
-  const [open, O] = useState(false),
-    [detail, I] = useState(null),
-    [loaded, L] = useState(false);
-  const [setup, S] = useState(aircraft.maintenance_setup || {});
-  const [parts, P] = useState([]),
-    [rows, R] = useState([]),
-    [events, E] = useState([]);
-  const [draft, D] = useState(empty),
-    [reviews, V] = useState({}),
-    [msg, M] = useState("");
-  const [busy, B] = useState(true),
-    [ready, A] = useState(false);
-  const aid = aircraft.id,
-    base = { aircraft_id: aid, company_id: company?.id };
-  async function refresh() {
-    const [parts, rows, events] = await Promise.all(
-      [
-        "aircraft_components",
-        "maintenance_proposals",
-        "aircraft_maintenance_events",
-      ].map((t) => read(db.from(t).select("*").eq("aircraft_id", aid))),
-    );
-    P(parts);
-    R(rows);
-    E(events);
-    V({});
-    return events;
+  current_tach: "",
+  total_time: "",
+  flightaware_url: "",
+}); 
+
+async function loadSession() {
+  const { data } = await supabase.auth.getSession();
+
+  setSession(data.session);
+
+  if (data.session?.user?.id) {
+    loadProfile(data.session.user.id);
   }
-  async function run(fn) {
-    B(true);
-    M("");
-    try {
-      await fn();
-    } catch (e) {
-      M(e.message);
-    } finally {
-      B(false);
+}
+
+async function loadProfile(userId) {
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("*, companies(*)")
+    .eq("id", userId)
+    .single();
+
+  if (error) {
+    alert(error.message);
+    return;
+  }
+
+  setProfile(data);
+  setCompany(data.companies);
+  loadAircraft(data.company_id);
+}
+
+async function loadFlightLogs(aircraftId) {
+  if (!aircraftId) return;
+
+  const { data, error } = await supabase
+    .from("flight_logs")
+    .select(`
+      *,
+      aircraft_discrepancies (
+        id,
+        severity,
+        is_grounding,
+        status
+      )
+    `)
+    .eq("aircraft_id", aircraftId)
+    .order("flight_date", { ascending: false })
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    console.error("Error loading flight logs:", error);
+    return;
+  }
+
+  setFlightLogs(data || []);
+}
+
+async function signIn() {
+  const { error } = await supabase.auth.signInWithPassword({
+    email: authEmail,
+    password: authPassword,
+  });
+
+  if (error) {
+    alert(error.message);
+    return;
+  }
+
+  loadSession();
+}
+
+async function signOut() {
+  await supabase.auth.signOut();
+  setSession(null);
+  setProfile(null);
+  setCompany(null);
+  setAircraft([]);
+  setSelectedAircraft(null);
+}
+  
+  async function loadCompany() {
+    const { data, error } = await supabase
+      .from("companies")
+      .select("*")
+      .limit(1)
+      .single();
+
+    if (error) {
+      alert(error.message);
+      return;
+    }
+
+    setCompany(data);
+    loadAircraft(data.id);
+  }
+
+function isAdmin() {
+  return profile?.role === "admin";
+}
+
+function isMaintenance() {
+  return profile?.role === "maintenance";
+}
+
+function isPilot() {
+  return profile?.role === "pilot";
+}
+
+function canAddDiscrepancy() {
+  return isAdmin() || isMaintenance() || isPilot();
+}
+
+function canCloseDiscrepancy() {
+  return isAdmin() || isMaintenance();
+}
+
+function canManageMaintenance() {
+  return isAdmin() || isMaintenance();
+}
+
+function canUploadDocuments() {
+  return isAdmin() || isMaintenance() || isPilot();
+}
+
+function openFlightDetails(flight) {
+  setSelectedFlightLog(flight);
+  setEditingFlightId(null);
+  setShowFlightDetails(true);
+}
+
+  function startEditFlight(flight) {
+  setFlightForm({
+    pilot: flight.pilot || "",
+    copilot: flight.copilot || "",
+    flight_date: flight.flight_date || "",
+    departure: flight.departure || "",
+    destination: flight.destination || "",
+    hobbs_out: flight.hobbs_out || "",
+    hobbs_in: flight.hobbs_in || "",
+    tach_out: flight.tach_out || "",
+    tach_in: flight.tach_in || "",
+    flight_time: flight.flight_time || "",
+    landings: flight.landings || "",
+    notes: flight.notes || "",
+  });
+
+  setEditingFlightId(flight.id);
+  setShowFlightDetails(false);
+  setShowFlightForm(true);
+}
+  
+  function getFlightStatusColor(flight) {
+  const linkedDiscrepancies =
+    flight.aircraft_discrepancies?.filter((item) => item.status === "open") || [];
+
+  if (
+    linkedDiscrepancies.some(
+      (item) => item.is_grounding || item.severity === "red"
+    )
+  ) {
+    return "red";
+  }
+
+  if (linkedDiscrepancies.length > 0) {
+    return "yellow";
+  }
+
+  return "green";
+}
+
+  function calculateDueTach(lastCompletedTach, intervalHours) {
+  if (!lastCompletedTach || !intervalHours) return "";
+
+  return Number(lastCompletedTach) + Number(intervalHours);
+}
+
+function calculateDueDate(lastCompletedDate, intervalMonths) {
+  if (!lastCompletedDate || !intervalMonths) return "";
+
+  const d = new Date(lastCompletedDate);
+  d.setMonth(d.getMonth() + Number(intervalMonths));
+
+  return d.toISOString().slice(0, 10);
+}
+  
+  async function loadAircraft(companyId) {
+    const { data, error } = await supabase
+      .from("aircraft")
+      .select("*")
+      .eq("company_id", companyId)
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      alert(error.message);
+      return;
+    }
+
+    setAircraft(data || []);
+    loadFleetStatuses(data || []);
+  }
+
+async function loadFleetStatuses(aircraftList) {
+  if (!aircraftList?.length) {
+    setFleetStatusMap({});
+    return;
+  }
+
+  const aircraftIds = aircraftList.map((plane) => plane.id);
+
+  const { data: openDiscrepancies } = await supabase
+    .from("aircraft_discrepancies")
+    .select("aircraft_id, severity, is_grounding, status")
+    .in("aircraft_id", aircraftIds)
+    .eq("status", "open");
+
+  const statusMap = {};
+
+  aircraftList.forEach((plane) => {
+    const planeDiscrepancies =
+      openDiscrepancies?.filter((item) => item.aircraft_id === plane.id) || [];
+
+    if (
+      planeDiscrepancies.some(
+        (item) => item.is_grounding || item.severity === "red"
+      )
+    ) {
+      statusMap[plane.id] = {
+        color: "red",
+        label: "RED",
+      };
+    } else if (planeDiscrepancies.length > 0) {
+      statusMap[plane.id] = {
+        color: "yellow",
+        label: "YELLOW",
+      };
+    } else {
+      statusMap[plane.id] = {
+        color: "green",
+        label: "GREEN",
+      };
+    }
+  });
+
+  setFleetStatusMap(statusMap);
+}
+  
+  async function loadDiscrepancies(aircraftId) {
+    const { data, error } = await supabase
+      .from("aircraft_discrepancies")
+      .select("*")
+      .eq("aircraft_id", aircraftId)
+      .eq("status", "open")
+      .order("reported_at", { ascending: false });
+
+    if (error) {
+      alert(error.message);
+      return;
+    }
+
+    setDiscrepancies(data || []);
+  }
+
+  async function loadMaintenanceEvents(aircraftId) {
+    const { data, error } = await supabase
+      .from("aircraft_maintenance_events")
+      .select("*")
+      .eq("aircraft_id", aircraftId)
+      .eq("status", "active")
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      alert(error.message);
+      return;
+    }
+
+    setMaintenanceEvents(data || []);
+  }
+
+useEffect(() => {
+  loadSession();
+}, []);
+
+  async function loadDocuments(aircraftId) {
+  const { data, error } = await supabase
+    .from("aircraft_documents")
+    .select("*")
+    .eq("aircraft_id", aircraftId)
+    .order("uploaded_at", { ascending: false });
+
+  if (error) {
+    alert(error.message);
+    return;
+  }
+
+  setDocuments(data || []);
+}
+
+
+
+function openAircraftDashboard(plane) {
+  setSelectedAircraft(plane);
+  loadDiscrepancies(plane.id);
+  loadMaintenanceEvents(plane.id);
+  loadDocuments(plane.id);
+  loadFlightLogs(plane.id)
+}
+
+  function startEditAircraft(plane) {
+  setEditingAircraftId(plane.id);
+
+  setEditAircraftForm({
+    tail_number: plane.tail_number || "",
+    make: plane.make || "",
+    model: plane.model || "",
+    serial_number: plane.serial_number || "",
+    current_tach: plane.current_tach || "",
+    total_time: plane.total_time || "",
+    flightaware_url: plane.flightaware_url || "",
+  });
+}
+
+function cancelEditAircraft() {
+  setEditingAircraftId(null);
+
+  setEditAircraftForm({
+    tail_number: "",
+    make: "",
+    model: "",
+    serial_number: "",
+    current_tach: "",
+    total_time: "",
+    flightaware_url: "",
+  });
+}
+
+async function updateAircraft() {
+  if (!editingAircraftId) return;
+
+  const { error } = await supabase
+    .from("aircraft")
+    .update({
+      tail_number: editAircraftForm.tail_number.trim().toUpperCase(),
+      make: editAircraftForm.make.trim(),
+      model: editAircraftForm.model.trim(),
+      serial_number: editAircraftForm.serial_number.trim().toUpperCase(),
+      current_tach: Number(editAircraftForm.current_tach || 0),
+      total_time: Number(editAircraftForm.total_time || 0),
+      flightaware_url: editAircraftForm.flightaware_url.trim(),
+    })
+    .eq("id", editingAircraftId);
+
+  if (error) {
+    alert(error.message);
+    return;
+  }
+
+  cancelEditAircraft();
+  loadAircraft(company.id);
+}
+
+  async function addAircraft() {
+    if (!company?.id) {
+      alert("Company is still loading. Try again in a moment.");
+      return;
+    }
+
+    const { error } = await supabase.from("aircraft").insert({
+      company_id: company.id,
+      tail_number: form.tail_number.trim().toUpperCase(),
+      make: form.make.trim(),
+      model: form.model.trim(),
+      serial_number: form.serial_number.trim().toUpperCase(),
+      current_tach: Number(form.current_tach || 0),
+      total_time: Number(form.total_time || 0),
+      flightaware_url: form.flightaware_url.trim(),
+    });
+
+    if (error) {
+      alert(error.message);
+      return;
+    }
+
+    setForm({
+      tail_number: "",
+      make: "",
+      model: "",
+      serial_number: "",
+      current_tach: "",
+      total_time: "",
+      flightaware_url: "",
+    });
+
+    loadAircraft(company.id);
+    setShowAircraftForm(false);
+  }
+
+ async function deleteAircraft() {
+  if (!aircraftToDelete) {
+    alert("Select an aircraft to delete.");
+    return;
+  }
+
+  const plane = aircraft.find((item) => item.id === aircraftToDelete);
+
+  const confirmed = window.confirm(
+    `Delete ${plane?.tail_number || "this aircraft"}?\n\nThis will permanently delete the aircraft and related records.`
+  );
+
+  if (!confirmed) return;
+
+  const { error } = await supabase
+    .from("aircraft")
+    .delete()
+    .eq("id", aircraftToDelete);
+
+  if (error) {
+    alert(error.message);
+    return;
+  }
+
+  setAircraftToDelete("");
+  loadAircraft(company.id);
+} 
+  
+  async function addDiscrepancy() {
+    if (!selectedAircraft || !company) return;
+
+    const isRed =
+      discrepancyForm.severity === "red" || discrepancyForm.is_grounding;
+
+const { error } = await supabase.from("aircraft_discrepancies").insert({
+  company_id: company.id,
+  aircraft_id: selectedAircraft.id,
+  flight_log_id: discrepancyForm.flight_log_id || null,
+  title: discrepancyForm.title.trim(),
+  description: discrepancyForm.description.trim(),
+  category: discrepancyForm.category,
+  severity: isRed ? "red" : discrepancyForm.severity,
+  is_grounding: discrepancyForm.is_grounding,
+  status: "open",
+});
+
+    if (error) {
+      alert(error.message);
+      return;
+    }
+
+    setDiscrepancyForm({
+      title: "",
+      description: "",
+      category: "other",
+      severity: "yellow",
+      is_grounding: false,
+      flight_log_id: null,
+    });
+
+    loadDiscrepancies(selectedAircraft.id);
+    setShowDiscrepancyForm(false);
+  }
+
+  async function closeDiscrepancy(id) {
+    const { error } = await supabase
+      .from("aircraft_discrepancies")
+      .update({
+        status: "closed",
+        resolved_at: new Date().toISOString(),
+      })
+      .eq("id", id);
+
+    if (error) {
+      alert(error.message);
+      return;
+    }
+
+    loadDiscrepancies(selectedAircraft.id);
+  }
+
+  
+
+  async function addMaintenanceEvent() {
+    if (!selectedAircraft || !company) return;
+
+    const { error } = await supabase.from("aircraft_maintenance_events").insert({
+      company_id: company.id,
+      aircraft_id: selectedAircraft.id,
+      item_name: maintenanceForm.item_name.trim(),
+      component: maintenanceForm.component,
+      item_type: maintenanceForm.item_type,
+      category: maintenanceForm.category,
+      interval_type: maintenanceForm.interval_type,
+      last_completed_date: maintenanceForm.last_completed_date || null,
+      last_completed_tach: maintenanceForm.last_completed_tach
+        ? Number(maintenanceForm.last_completed_tach)
+        : null,
+      interval_hours: maintenanceForm.interval_hours
+        ? Number(maintenanceForm.interval_hours)
+        : null,
+      interval_months: maintenanceForm.interval_months
+        ? Number(maintenanceForm.interval_months)
+        : null,
+      due_tach: maintenanceForm.due_tach
+        ? Number(maintenanceForm.due_tach)
+        : null,
+      due_date: maintenanceForm.due_date || null,
+      warning_percent: Number(maintenanceForm.warning_percent || 5),
+      notes: maintenanceForm.notes.trim(),
+      status: "active",
+    });
+
+    if (error) {
+      alert(error.message);
+      return;
+    }
+
+    setMaintenanceForm({
+      item_name: "",
+      category: "maintenance",
+      interval_type: "hours",
+      last_completed_date: "",
+      last_completed_tach: "",
+      interval_hours: "",
+      interval_months: "",
+      due_tach: "",
+      due_date: "",
+      warning_percent: "5",
+      notes: "",
+    });
+
+    loadMaintenanceEvents(selectedAircraft.id);
+    setShowMaintenanceForm(false);
+  }
+
+  function getMaintenanceStatus(item) {
+    const currentTach = Number(selectedAircraft?.current_tach || 0);
+
+    if (item.due_tach && currentTach >= Number(item.due_tach)) {
+      return {
+        color: "red",
+        label: "Overdue",
+        reason: `${item.item_name} overdue by ${(
+          currentTach - Number(item.due_tach)
+        ).toFixed(1)} hours`,
+      };
+    }
+
+    if (item.due_date) {
+      const today = new Date();
+      const dueDate = new Date(item.due_date + "T00:00:00");
+      today.setHours(0, 0, 0, 0);
+      dueDate.setHours(0, 0, 0, 0);
+
+      if (today > dueDate) {
+        return {
+          color: "red",
+          label: "Overdue",
+          reason: `${item.item_name} overdue by date`,
+        };
+      }
+
+      const daysRemaining = Math.ceil(
+        (dueDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)
+      );
+
+      if (daysRemaining <= 30) {
+        return {
+          color: "yellow",
+          label: "Upcoming",
+          reason: `${item.item_name} due in ${daysRemaining} days`,
+        };
+      }
+    }
+
+    if (item.due_tach && item.interval_hours) {
+      const hoursRemaining = Number(item.due_tach) - currentTach;
+      const warningHours =
+        Number(item.interval_hours) * (Number(item.warning_percent || 5) / 100);
+
+      if (hoursRemaining <= warningHours) {
+        return {
+          color: "yellow",
+          label: "Upcoming",
+          reason: `${item.item_name} due in ${hoursRemaining.toFixed(1)} hours`,
+        };
+      }
+    }
+
+    if (item.history_status === "unknown") return {color:"yellow", label:"History needed", reason:item.item_name + ": incomplete service history"};
+    return {
+      color: "green",
+      label: "Good",
+      reason: `${item.item_name} is not due`,
+    };
+  }
+
+  const maintenanceDrivers = useMemo(() => {
+    return maintenanceEvents
+      .map((item) => ({
+        ...item,
+        computed: getMaintenanceStatus(item),
+      }))
+      .filter((item) => item.computed.color !== "green");
+  }, [maintenanceEvents, selectedAircraft]);
+
+  const aircraftStatus = useMemo(() => {
+    if (
+      discrepancies.some((item) => item.is_grounding || item.severity === "red")
+    ) {
+      return {
+        color: "red",
+        label: "Red",
+        message:
+          "Aircraft has grounding discrepancy or overdue maintenance.",
+      };
+    }
+
+    if (maintenanceDrivers.some((item) => item.computed.color === "red")) {
+      return {
+        color: "red",
+        label: "Red",
+        message:
+          "Aircraft grounded or maintenance overdue.",
+      };
+    }
+
+    if (discrepancies.some((item) => item.severity === "yellow")) {
+      return {
+        color: "yellow",
+        label: "Yellow",
+        message: "Aircraft has open discrepancies or upcoming attention items.",
+      };
+    }
+
+    if (maintenanceDrivers.some((item) => item.computed.color === "yellow")) {
+      return {
+        color: "yellow",
+        label: "Yellow",
+        message: "Aircraft has open discrepancies or upcoming attention items.",
+      };
+    }
+
+    return {
+      color: "green",
+      label: "Green",
+      message: "All systems good. No open discrepancies or upcoming maintenance.",
+    };
+  }, [discrepancies, maintenanceDrivers]);
+
+
+  async function uploadAircraftDocument(event) {
+  const file = event.target.files?.[0];
+
+  if (!file || !selectedAircraft || !company) return;
+
+  try {
+    setUploadingDocument(true);
+
+    const fileExt = file.name.split(".").pop();
+    const fileName = `${selectedAircraft.tail_number}_${Date.now()}.${fileExt}`;
+
+    const filePath = `${company.id}/${selectedAircraft.id}/${fileName}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from("aircraft-documents")
+      .upload(filePath, file);
+
+    if (uploadError) {
+      alert(uploadError.message);
+      return;
+    }
+
+    const { error: dbError } = await supabase
+      .from("aircraft_documents")
+      .insert({
+        company_id: company.id,
+        aircraft_id: selectedAircraft.id,
+        title: file.name,
+        file_name: file.name,
+        file_path: filePath,
+        file_type: file.type,
+        file_size: file.size,
+        document_type: "general",
+        related_type: "aircraft",
+      });
+
+    if (dbError) {
+      alert(dbError.message);
+      return;
+    }
+
+    loadDocuments(selectedAircraft.id);
+  } finally {
+    setUploadingDocument(false);
+  }
+}
+
+  function showDiscrepancyDetails(item) {
+    alert(
+      `${item.title || "Untitled Discrepancy"}\n\n` +
+        `Category: ${item.category}\n` +
+        `Severity: ${item.severity}\n` +
+        `Grounding: ${item.is_grounding ? "Yes" : "No"}\n\n` +
+        `${item.description || "No description provided."}`
+    );
+  }
+
+  function editDiscrepancy(item) {
+    setDiscrepancyForm({
+      title: item.title || "",
+      description: item.description || "",
+      category: item.category || "other",
+      severity: item.severity || "yellow",
+      is_grounding: item.is_grounding || false,
+    });
+
+    alert(
+      "Discrepancy loaded into the form below. Edit it, then save as a new entry for now."
+    );
+  }
+
+async function saveFlightLog() {
+  if (!selectedAircraft?.id) {
+    alert("No aircraft selected.");
+    return;
+  }
+
+  if (!flightForm.flight_date) {
+    alert("Flight date is required.");
+    return;
+  }
+
+  setSavingFlight(true);
+
+  const hobbsOut = flightForm.hobbs_out ? Number(flightForm.hobbs_out) : null;
+  const hobbsIn = flightForm.hobbs_in ? Number(flightForm.hobbs_in) : null;
+  const tachOut = flightForm.tach_out ? Number(flightForm.tach_out) : null;
+  const tachIn = flightForm.tach_in ? Number(flightForm.tach_in) : null;
+
+  const calculatedFlightTime =
+    hobbsOut !== null && hobbsIn !== null
+      ? hobbsIn - hobbsOut
+      : tachOut !== null && tachIn !== null
+      ? tachIn - tachOut
+      : flightForm.flight_time
+      ? Number(flightForm.flight_time)
+      : null;
+
+  const { data: newFlight, error } = await supabase
+    .from("flight_logs")
+    .insert([
+      {
+        aircraft_id: selectedAircraft.id,
+        pilot: flightForm.pilot || null,
+        copilot: flightForm.copilot?.trim() ? flightForm.copilot.trim() : null,
+        flight_date: flightForm.flight_date,
+        departure: flightForm.departure || null,
+        destination: flightForm.destination || null,
+        hobbs_out: hobbsOut,
+        hobbs_in: hobbsIn,
+        tach_out: tachOut,
+        tach_in: tachIn,
+        flight_time: calculatedFlightTime,
+        landings: flightForm.landings ? Number(flightForm.landings) : 0,
+        notes: flightForm.notes || null,
+      },
+    ])
+    .select()
+    .single();
+
+  if (error) {
+    setSavingFlight(false);
+    alert(error.message);
+    return;
+  }
+
+  if (addFlightDiscrepancy && flightDiscrepancyForm.title.trim()) {
+    const isRed =
+      flightDiscrepancyForm.severity === "red" ||
+      flightDiscrepancyForm.is_grounding;
+
+    const { error: discrepancyError } = await supabase
+      .from("aircraft_discrepancies")
+      .insert({
+        company_id: company.id,
+        aircraft_id: selectedAircraft.id,
+        flight_log_id: newFlight.id,
+        title: flightDiscrepancyForm.title.trim(),
+        description: flightDiscrepancyForm.description.trim(),
+        category: flightDiscrepancyForm.category,
+        severity: isRed ? "red" : flightDiscrepancyForm.severity,
+        is_grounding: flightDiscrepancyForm.is_grounding,
+        status: "open",
+      });
+
+    if (discrepancyError) {
+      setSavingFlight(false);
+      alert(discrepancyError.message);
+      return;
     }
   }
-  const [saved, storeSetup] = useState({});
-  useEffect(() => {
-    run(async () => {
-      const a = await read(
-        db.from("aircraft").select("maintenance_setup").eq("id", aid).single(),
-      );
-      S(a.maintenance_setup || {});
-      storeSetup(a.maintenance_setup || {});
-      const ev = await refresh();
-      O(!ev.some((e) => e.status === "active"));
-      A(true);
-      L(true);
-    });
-  }, [aid]);
-  const matches = catalog(aircraft, setup, parts, rows);
-  const visible = rows.filter(
-    (p) =>
-      !p.plan_code ||
-      matches.some(
-        (t) =>
-          t.code === p.plan_code &&
-          t.interval_hours == p.interval_hours &&
-          clean({...t,plan_code:t.code},parts) === clean(p,parts),
-      ) ||
-      p.review_status !== "candidate",
-  );
-  const legacy = rows.filter(
-    (p) =>
-      p.review_status === "candidate" && p.plan_code?.startsWith("m0:mag:"),
-  );
-  const waiting = legacy.filter((p) =>
-    matches.some(
-      (t) =>
-        t.component_id === p.component_id &&
-        t.code.startsWith("m0:mag-") &&
-        !rows.some((q) => q.plan_code === t.code),
-    ),
-  );
-  const chosen = visible.filter(
-    (p) => p.review_status === "candidate" && reviews[p.id]?.selected,
-  );
-  const pending = visible.filter((p) => p.review_status === "candidate");
-  const groups = new Map();
-  for (const p of pending) {
-    const part = parts.find((c) => c.id === p.component_id);
-    const key =
-      p.category === "ad"
-        ? "Airworthiness directives"
-        : p.component_id
-          ? part?.component_type === "engine"
-            ? cap(part.position || "Unassigned") + " Engine · " + part.model
-            : "Installed equipment"
-          : p.plan_code
-            ? "Periodic inspections"
-            : "Custom services";
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(p);
-  }
-  const linked = rows.find((p) => detail && p.event_id === detail);
-  const event = events.find((e) => e.id === detail);
 
-  function choice(name, value, options, change) {
-    return (
-      <label key={name}>
-        {name}
-        <select
-          className="input"
-          value={value || ""}
-          onChange={(e) => change(e.target.value)}
-        >
-          <option value="">Choose…</option>
-          {Object.entries(options).map(([k, v]) => (
-            <option key={k} value={k}>
-              {v}
-            </option>
-          ))}
-        </select>
-      </label>
-    );
+const updatedTach = tachIn !== null ? tachIn : null;
+
+const updatedTotalTime =
+  calculatedFlightTime !== null
+    ? Number(selectedAircraft.total_time || 0) + Number(calculatedFlightTime)
+    : selectedAircraft.total_time;
+
+if (updatedTach !== null || calculatedFlightTime !== null) {
+  const { error: aircraftUpdateError } = await supabase
+    .from("aircraft")
+    .update({
+      current_tach:
+        updatedTach !== null ? updatedTach : selectedAircraft.current_tach,
+      total_time: updatedTotalTime,
+    })
+    .eq("id", selectedAircraft.id);
+
+  if (aircraftUpdateError) {
+    setSavingFlight(false);
+    alert(aircraftUpdateError.message);
+    return;
   }
-  async function build() {
-    if (!aircraft.make || !aircraft.model || !aircraft.serial_number)
-      throw Error("Add make, model and serial in Aircraft Management first.");
-    if (!setup.jurisdiction || !setup.program)
-      throw Error("Select jurisdiction and inspection program.");
-    if (draft.make || draft.model) throw Error("Save your component first.");
-    if (setup.program === "annual" && /441|conquest ii/i.test(aircraft.model))
-      throw Error("Review selected inspection program for this aircraft.");
-    await read(
-      db
-        .from("aircraft")
-        .update({ maintenance_setup: setup })
-        .eq("id", aid)
-        .select("id")
-        .single(),
-    );
-    storeSetup(setup);
-    const add = matches
-      .filter((t) => !rows.some((p) => p.plan_code === t.code))
-      .map(({ code, ...t }) => ({
-        ...base,
-        ...t,
-        item_name:clean({...t,plan_code:code},parts),
-        plan_code: code,
-        interval_type: t.interval_hours
-          ? t.interval_months
-            ? "both"
-            : "hours"
-          : "months",
+
+  setSelectedAircraft({
+    ...selectedAircraft,
+    current_tach:
+      updatedTach !== null ? updatedTach : selectedAircraft.current_tach,
+    total_time: updatedTotalTime,
+  });
+
+  loadAircraft(company.id);
+}
+
+/* THEN YOUR EXISTING RESET CODE CONTINUES */
+  
+  setFlightForm({
+    pilot: "",
+    copilot: "",
+    flight_date: "",
+    departure: "",
+    destination: "",
+    hobbs_out: "",
+    hobbs_in: "",
+    tach_out: "",
+    tach_in: "",
+    flight_time: "",
+    landings: "",
+    notes: "",
+  });
+
+  setAddFlightDiscrepancy(false);
+
+  setFlightDiscrepancyForm({
+    title: "",
+    description: "",
+    category: "other",
+    severity: "yellow",
+    is_grounding: false,
+  });
+
+  setSavingFlight(false);
+  setShowFlightForm(false);
+
+  loadFlightLogs(selectedAircraft.id);
+  loadDiscrepancies(selectedAircraft.id);
+}
+
+  if (!session) {
+  return (
+    <div className="app-shell">
+      <div className="dashboard">
+        <main className="content">
+          <section className="card">
+            <div className="eyebrow">SECURE ACCESS</div>
+            <h1 className="hero-title">Aircraft Maintenance Tracker</h1>
+            <p className="section-text">
+              Sign in to access your company aircraft, maintenance records,
+              discrepancies, and documents.
+            </p>
+
+            <div className="form-grid">
+              <input
+                className="input"
+                placeholder="Email"
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+              />
+
+              <input
+                className="input"
+                placeholder="Password"
+                type="password"
+                value={authPassword}
+                onChange={(e) => setAuthPassword(e.target.value)}
+              />
+            </div>
+
+            <button className="primary-button" onClick={signIn}>
+              Sign In
+            </button>
+          </section>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+  return (
+    <div className="app-shell">
+      <div className="dashboard">
+        <div className="topbar">
+          <div className="company-name">
+            {company?.name || "Aircraft Maintenance Tracker"}
+          </div>
+
+      <div className="topbar-actions">
+<button
+  className="nav-button"
+  onClick={() => {
+    setActiveView("fleet");
+
+    setSelectedAircraft(null);
+    setDiscrepancies([]);
+    setMaintenanceEvents([]);
+    setDocuments([]);
+  }}
+>
+  Fleet Ops
+</button>
+<button
+  className="nav-button"
+  onClick={() => {
+    setActiveView("maintenance");
+
+    setSelectedAircraft(null);
+    setDiscrepancies([]);
+    setMaintenanceEvents([]);
+    setDocuments([]);
+  }}
+>
+  Maintenance
+</button>
+        <button className="nav-button" onClick={signOut}>
+          Sign Out
+        </button>
+      </div>
+        </div>
+
+        <main className="content">
+          {!selectedAircraft || activeView === "maintenance-detail" ? (
+            <>
+              <section className="hero-grid">
+                <div className="card">
+                  <div className="eyebrow">AI MENTOR FOR SAFER FLYING</div>
+                  <h1 className="hero-title">Aircraft Maintenance Tracker</h1>
+                  <p className="hero-text">
+                    Track aircraft status, tach time, total time, inspections,
+                    oil changes, discrepancies, and FlightAware links from a
+                    centralized fleet dashboard.
+                  </p>
+                </div>
+
+                <div className="card">
+                  <div className="stat-number">{aircraft.length}</div>
+                  <div className="stat-label">Aircraft in Fleet</div>
+                  <div className="stat-divider" />
+                  <div className="stat-number green">{aircraft.length}</div>
+                  <div className="stat-label">Currently Active</div>
+                </div>
+                </section>
+
+        {activeView === "fleet" && (
+  <>      
+      <section className="fleet-section">
+  <h2 className="section-title">Fleet</h2>
+  <p className="section-text">
+    Select an aircraft to open its operational dashboard.
+  </p>
+
+  {aircraft.length === 0 ? (
+    <div className="card empty-state">No aircraft added yet.</div>
+  ) : (
+    <div className="aircraft-row">
+      {aircraft.map((plane) => (
+        <div className="card aircraft-card" key={plane.id}>
+<div>
+  <div className="aircraft-title-row">
+    <div className="aircraft-title">{plane.tail_number}</div>
+
+    <span className={`fleet-status-badge ${fleetStatusMap[plane.id]?.color || "green"}`}>
+      {fleetStatusMap[plane.id]?.label || "GREEN"}
+    </span>
+  </div>
+
+  <div className="aircraft-subtitle">
+    {plane.make} {plane.model}
+  </div>
+</div>
+
+          <div className="metrics">
+            <div>
+              <div className="metric-label">Current Tach</div>
+              <div className="metric-value">{plane.current_tach || 0}</div>
+            </div>
+            <div>
+              <div className="metric-label">Total Time</div>
+              <div className="metric-value">{plane.total_time || 0}</div>
+            </div>
+          </div>
+
+          <button
+            className="small-button edit-button"
+            onClick={() => startEditAircraft(plane)}
+          >
+            Edit
+          </button>
+
+          <button
+            className="link-button"
+            onClick={() => openAircraftDashboard(plane)}
+          >
+            Open Dashboard
+          </button>
+        </div>
+      ))}
+    </div>
+  )}
+</section>
+
+<section className="card">
+  <div className="section-header-row">
+    <div>
+      <h2 className="section-title">Aircraft Management</h2>
+      <p className="section-text">
+        Add aircraft only when onboarding a new fleet asset.
+      </p>
+    </div>
+
+    <button
+      className="secondary-button"
+      onClick={() => setShowAircraftForm(!showAircraftForm)}
+    >
+      {showAircraftForm ? "Cancel" : "＋ Add Aircraft"}
+    </button>
+  </div>
+
+  {showAircraftForm && (
+    <div className="collapsible-form">
+      <div className="form-grid">
+        <input className="input" placeholder="Tail Number" value={form.tail_number} onChange={(e) => setForm({ ...form, tail_number: e.target.value })} />
+        <input className="input" placeholder="Make" value={form.make} onChange={(e) => setForm({ ...form, make: e.target.value })} />
+        <input className="input" placeholder="Model" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} />
+        <input className="input" placeholder="Airframe Serial Number" value={form.serial_number} onChange={(e) => setForm({ ...form, serial_number: e.target.value })} />
+        <input className="input" placeholder="Current Tach" value={form.current_tach} onChange={(e) => setForm({ ...form, current_tach: e.target.value })} />
+        <input className="input" placeholder="Total Time" value={form.total_time} onChange={(e) => setForm({ ...form, total_time: e.target.value })} />
+        <input className="input" placeholder="FlightAware URL" value={form.flightaware_url} onChange={(e) => setForm({ ...form, flightaware_url: e.target.value })} />
+      </div>
+
+      <button className="primary-button" onClick={addAircraft}>
+        Add Aircraft
+      </button>
+    </div>
+  )}
+
+  {editingAircraftId && (
+  <div className="collapsible-form">
+    <h3>Edit Aircraft</h3>
+
+    <div className="form-grid">
+      <input className="input" placeholder="Tail Number" value={editAircraftForm.tail_number} onChange={(e) => setEditAircraftForm({ ...editAircraftForm, tail_number: e.target.value })} />
+      <input className="input" placeholder="Make" value={editAircraftForm.make} onChange={(e) => setEditAircraftForm({ ...editAircraftForm, make: e.target.value })} />
+      <input className="input" placeholder="Model" value={editAircraftForm.model} onChange={(e) => setEditAircraftForm({ ...editAircraftForm, model: e.target.value })} />
+      <input className="input" placeholder="Airframe Serial Number" value={editAircraftForm.serial_number} onChange={(e) => setEditAircraftForm({ ...editAircraftForm, serial_number: e.target.value })} />
+      <input className="input" placeholder="Current Tach" value={editAircraftForm.current_tach} onChange={(e) => setEditAircraftForm({ ...editAircraftForm, current_tach: e.target.value })} />
+      <input className="input" placeholder="Total Time" value={editAircraftForm.total_time} onChange={(e) => setEditAircraftForm({ ...editAircraftForm, total_time: e.target.value })} />
+      <input className="input" placeholder="FlightAware URL" value={editAircraftForm.flightaware_url} onChange={(e) => setEditAircraftForm({ ...editAircraftForm, flightaware_url: e.target.value })} />
+    </div>
+
+    <div className="flight-form-actions">
+      <button className="primary-button" onClick={updateAircraft}>
+        Save Aircraft Changes
+      </button>
+
+      <button className="secondary-button" onClick={cancelEditAircraft}>
+        Cancel
+      </button>
+    </div>
+  </div>
+)}
+
+<div className="danger-zone">
+  <h3>Delete Aircraft</h3>
+  <p>Select an aircraft to permanently remove it from the fleet.</p>
+
+  <div className="form-grid">
+    <select
+      className="input"
+      value={aircraftToDelete}
+      onChange={(e) => setAircraftToDelete(e.target.value)}
+    >
+      <option value="">Select aircraft...</option>
+      {aircraft.map((plane) => (
+        <option key={plane.id} value={plane.id}>
+          {plane.tail_number} — {plane.make} {plane.model}
+        </option>
+      ))}
+    </select>
+
+    <button className="danger-button" onClick={deleteAircraft}>
+      Delete Aircraft
+    </button>
+  </div>
+</div>
+  
+</section>
+      </>
+)}
+
+{activeView === "maintenance" && (
+  <section className="card">
+    <h2 className="section-title">Maintenance Center</h2>
+    <p className="section-text">
+      Select an aircraft to view inspections, maintenance events, discrepancies,
+      and compliance items.
+    </p>
+
+    <div className="aircraft-row">
+      {aircraft.map((plane) => (
+        <div className="card aircraft-card" key={plane.id}>
+          <div>
+            <div className="aircraft-title">{plane.tail_number}</div>
+            <div className="aircraft-subtitle">
+              {plane.make} {plane.model}
+            </div>
+          </div>
+
+          <div className="metrics">
+            <div>
+              <div className="metric-label">Current Tach</div>
+              <div className="metric-value">{plane.current_tach || 0}</div>
+            </div>
+
+            <div>
+              <div className="metric-label">Total Time</div>
+              <div className="metric-value">{plane.total_time || 0}</div>
+            </div>
+          </div>
+
+          <button
+            className="link-button"
+onClick={() => {
+  setSelectedAircraft(plane);
+  setCompletionId(null);
+  setActiveView("maintenance-detail");
+
+  loadDiscrepancies(plane.id);
+  loadMaintenanceEvents(plane.id);
+  loadDocuments(plane.id);
+}}
+          >
+            Open Maintenance Dashboard
+          </button>
+        </div>
+      ))}
+    </div>
+  </section>
+)}
+
+             {activeView === "maintenance-detail" && selectedAircraft && (
+  <section className="card">
+    <button
+      className="back-button"
+      onClick={() => {
+        setSelectedAircraft(null);
+        setActiveView("maintenance");
+      }}
+    >
+      ← Back to Maintenance Center
+    </button>
+
+    <h2 className="section-title">
+      Maintenance Dashboard — {selectedAircraft.tail_number}
+    </h2>
+
+    <p className="section-text">
+      Airframe, engine, propeller, inspection, discrepancy, and compliance tracking.
+    </p>
+
+<style>{`.maintenance-summary-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px;margin:18px 0}.maintenance-summary-grid .summary-tile{background:#172944;border:1px solid #ffffff20;border-radius:12px;padding:12px 9px}.maintenance-summary-grid .metric-label{font-size:12px;color:#bfd2ec;min-height:32px}.maintenance-summary-grid .metric-value{font-size:21px;font-weight:700}`}</style>
+<div className="maintenance-summary-grid">
+  <div className="summary-tile">
+    <div className="metric-label">Current Tach</div>
+    <div className="metric-value">{selectedAircraft.current_tach || 0}</div>
+  </div>
+
+  <div className="summary-tile">
+    <div className="metric-label">Airframe Total Time</div>
+    <div className="metric-value">{selectedAircraft.total_time || 0}</div>
+  </div>
+
+  <div className="summary-tile">
+    <div className="metric-label">Open Discrepancies</div>
+    <div className="metric-value">{discrepancies.length}</div>
+  </div>
+
+  <div className="summary-tile">
+    <div className="metric-label">Open Maintenance</div>
+    <div className="metric-value">{maintenanceEvents.length}</div>
+  </div>
+
+  <div className="summary-tile red">
+    <div className="metric-label">Overdue Items</div>
+    <div className="metric-value">
+      {maintenanceEvents.filter((item) => getMaintenanceStatus(item).color === "red").length}
+    </div>
+  </div>
+
+  <div className="summary-tile yellow">
+    <div className="metric-label">Upcoming Items</div>
+    <div className="metric-value">
+      {maintenanceEvents.filter((item) => getMaintenanceStatus(item).color === "yellow").length}
+    </div>
+  </div>
+</div>
+    {canManageMaintenance() && <MaintenanceOnboarding initialEvent={completionId} key={selectedAircraft.id} aircraft={selectedAircraft} company={company} onApproved={() => loadMaintenanceEvents(selectedAircraft.id)} />}
+  </section>
+)} 
+              
+            </>
+          ) : (
+            <>
+              
+              <section className="hero-grid">
+                <div className="card">
+                  <div className="eyebrow">AIRCRAFT DASHBOARD</div>
+                  <h1 className="hero-title">{selectedAircraft.tail_number}</h1>
+                  <p className="hero-text">
+                    {selectedAircraft.make} {selectedAircraft.model}
+                  </p>
+
+                  <div className="metrics dashboard-metrics">
+                    <div>
+                      <div className="metric-label">Current Tach</div>
+                      <div className="metric-value">
+                        {selectedAircraft.current_tach || 0}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="metric-label">Total Time</div>
+                      <div className="metric-value">
+                        {selectedAircraft.total_time || 0}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className={`card status-card ${aircraftStatus.color}`}>
+                  <div className={`status-light ${aircraftStatus.color}`} />
+                  <div className={`status-title ${aircraftStatus.color}`}>
+                    {aircraftStatus.label}
+                  </div>
+                  <div className="status-message">{aircraftStatus.message}</div>
+                </div>
+              </section>
+
+              <section className="card">
+                <h2 className="section-title">Status Drivers</h2>
+                <p className="section-text">
+                  These are the items forcing the aircraft status color.
+                </p>
+
+                {discrepancies.length === 0 && maintenanceDrivers.length === 0 ? (
+                  <div className="empty-small">
+                    No open discrepancies or upcoming maintenance items.
+                  </div>
+                ) : (
+                  <div className="status-list">
+                    {discrepancies.map((item) => (
+                      <div className="status-item" key={item.id}>
+                        <div>
+                          <div className={`severity-dot ${item.severity}`} />
+                        </div>
+
+                        <div className="status-item-body">
+                          <div className="status-item-title">
+                            {item.title || "Untitled Discrepancy"}
+                          </div>
+
+                          <div className="status-item-meta">
+                            Discrepancy · {item.category} ·{" "}
+                            {item.is_grounding ? "Grounding" : "Non-grounding"}
+                          </div>
+
+                          <div className="status-item-description">
+                            {item.description}
+                          </div>
+                        </div>
+
+                        <div className="status-actions">
+                          <button className="small-button" onClick={() => showDiscrepancyDetails(item)}>
+                            Details
+                          </button>
+                          <button className="small-button edit-button" onClick={() => editDiscrepancy(item)}>
+                            Edit
+                          </button>
+                        {canCloseDiscrepancy() && (
+                          <button className="small-button close-button" onClick={() => closeDiscrepancy(item.id)}>
+                            Close
+                          </button>
+                        )}
+                        </div>
+                      </div>
+                    ))}
+
+                    {maintenanceDrivers.map((item) => (
+                      <div className="status-item" key={item.id}>
+                        <div>
+                          <div className={`severity-dot ${item.computed.color}`} />
+                        </div>
+
+                        <div className="status-item-body">
+                          <div className="status-item-title">{item.item_name}</div>
+                          <div className="status-item-meta">
+                            Maintenance · {item.category} · {item.computed.label}
+                          </div>
+                          <div className="status-item-description">
+                            {item.computed.reason}
+                          </div>
+                        </div>
+
+                       <div className="status-actions">
+                        <button
+                          className="small-button"
+                          onClick={() => showMaintenanceDetails(item)}
+                        >
+                          Details
+                        </button>
+                      
+                        {canManageMaintenance() && <button className="small-button" onClick={()=>{setCompletionId(item.id);setActiveView("maintenance-detail")}}>Record completion</button>}
+                      </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="card">
+  <div className="section-header-row">
+    <div>
+      <h2 className="section-title">Flight Log</h2>
+      <p className="section-text">
+        Recent sorties, flight hours, landings, and crew tracking.
+      </p>
+    </div>
+
+<button
+  className="small-button"
+  onClick={() => {
+    const latestFlight = flightLogs[0];
+
+    if (!showFlightForm && latestFlight) {
+      setFlightForm((prev) => ({
+        ...prev,
+        hobbs_out: latestFlight.hobbs_in || "",
+        tach_out: latestFlight.tach_in || "",
+        departure: latestFlight.destination || "",
       }));
-    if (add.length) await read(db.from("maintenance_proposals").insert(add));
-    await refresh();
-    A(true);
-    O(false);
-    M(add.length + " newly added. Unanswered questions may omit inspections.");
+    }
+
+    setShowFlightForm(!showFlightForm);
+  }}
+>
+  {showFlightForm ? "Close" : "+ Add Flight"}
+</button>
+  </div>
+
+  {showFlightForm && (
+    <>
+     <div className="flight-form-grid">
+      <input
+        className="input"
+        placeholder="Pilot"
+        value={flightForm.pilot}
+        onChange={(e) =>
+          setFlightForm({ ...flightForm, pilot: e.target.value })
+        }
+      />
+
+      <input
+        className="input"
+        placeholder="Co-Pilot"
+        value={flightForm.copilot}
+        onChange={(e) =>
+          setFlightForm({ ...flightForm, copilot: e.target.value })
+        }
+      />
+
+      <input
+        className="input"
+        type="date"
+        value={flightForm.flight_date}
+        onChange={(e) =>
+          setFlightForm({ ...flightForm, flight_date: e.target.value })
+        }
+      />
+
+      <input
+        className="input"
+        placeholder="Departure"
+        value={flightForm.departure}
+        onChange={(e) =>
+          setFlightForm({
+            ...flightForm,
+            departure: e.target.value.toUpperCase(),
+          })
+        }
+      />
+
+      <input
+        className="input"
+        placeholder="Destination"
+        value={flightForm.destination}
+        onChange={(e) =>
+          setFlightForm({
+            ...flightForm,
+            destination: e.target.value.toUpperCase(),
+          })
+        }
+      />
+
+      <input
+        className="input"
+        placeholder="Hobbs Out"
+        value={flightForm.hobbs_out}
+        onChange={(e) =>
+          setFlightForm({ ...flightForm, hobbs_out: e.target.value })
+        }
+      />
+
+      <input
+        className="input"
+        placeholder="Hobbs In"
+        value={flightForm.hobbs_in}
+        onChange={(e) =>
+          setFlightForm({ ...flightForm, hobbs_in: e.target.value })
+        }
+      />
+
+      <input
+        className="input"
+        placeholder="Tach Out"
+        value={flightForm.tach_out}
+        onChange={(e) =>
+          setFlightForm({ ...flightForm, tach_out: e.target.value })
+        }
+      />
+
+      <input
+        className="input"
+        placeholder="Tach In"
+        value={flightForm.tach_in}
+        onChange={(e) =>
+          setFlightForm({ ...flightForm, tach_in: e.target.value })
+        }
+      />
+
+      <input
+        className="input"
+        placeholder="Flight Hours"
+        value={flightForm.flight_time}
+        onChange={(e) =>
+          setFlightForm({ ...flightForm, flight_time: e.target.value })
+        }
+      />
+
+      <input
+        className="input"
+        placeholder="Landings"
+        value={flightForm.landings}
+        onChange={(e) =>
+          setFlightForm({ ...flightForm, landings: e.target.value })
+        }
+      />
+
+      <textarea
+        className="input"
+        placeholder="Notes"
+        value={flightForm.notes}
+        onChange={(e) =>
+          setFlightForm({ ...flightForm, notes: e.target.value })
+        }
+      />
+</div>
+
+  <div className="flight-form-actions">
+  <button
+    className="primary-button"
+    onClick={saveFlightLog}
+    disabled={savingFlight}
+  >
+    {savingFlight ? "Saving..." : "Save Flight"}
+  </button>
+
+  <button
+    className="secondary-button flight-discrepancy-button"
+    type="button"
+    onClick={() => setAddFlightDiscrepancy(!addFlightDiscrepancy)}
+  >
+    {addFlightDiscrepancy ? "Remove Discrepancy" : "+ Add Discrepancy to Flight"}
+  </button>
+    </div>
+      </>
+  )}
+
+{addFlightDiscrepancy && (
+  <div className="collapsible-form">
+    <div className="form-grid">
+      <input
+        className="input"
+        placeholder="Discrepancy Title"
+        value={flightDiscrepancyForm.title}
+        onChange={(e) =>
+          setFlightDiscrepancyForm({
+            ...flightDiscrepancyForm,
+            title: e.target.value,
+          })
+        }
+      />
+
+      <select
+        className="input"
+        value={flightDiscrepancyForm.category}
+        onChange={(e) =>
+          setFlightDiscrepancyForm({
+            ...flightDiscrepancyForm,
+            category: e.target.value,
+          })
+        }
+      >
+        <option value="airframe">Airframe</option>
+        <option value="avionics">Avionics</option>
+        <option value="electrical">Electrical</option>
+        <option value="engine">Engine</option>
+        <option value="propeller">Propeller</option>
+        <option value="landing_gear">Landing Gear</option>
+        <option value="fuel">Fuel System</option>
+        <option value="other">Other</option>
+      </select>
+
+      <select
+        className="input"
+        value={flightDiscrepancyForm.severity}
+        onChange={(e) =>
+          setFlightDiscrepancyForm({
+            ...flightDiscrepancyForm,
+            severity: e.target.value,
+          })
+        }
+      >
+        <option value="yellow">Yellow — Non-grounding</option>
+        <option value="red">Red — Grounding / Do Not Fly</option>
+      </select>
+    </div>
+
+    <textarea
+      className="input textarea"
+      placeholder="Describe discrepancy from this flight..."
+      value={flightDiscrepancyForm.description}
+      onChange={(e) =>
+        setFlightDiscrepancyForm({
+          ...flightDiscrepancyForm,
+          description: e.target.value,
+        })
+      }
+    />
+  </div>
+)}
+                
+  {flightLogs.length === 0 ? (
+    <div className="empty-small">
+      No flight logs recorded yet.
+    </div>
+  ) : (
+ <div className="flight-log-table">
+  <div className="flight-log-header">
+    <div>Status</div>
+    <div>Date</div>
+    <div>Route</div>
+    <div>Crew</div>
+    <div>Hobbs</div>
+    <div>Tach</div>
+    <div>Time</div>
+    <div>Landings</div>
+    <div>Actions</div>
+  </div>
+
+{flightLogs.slice(0, 3).map((flight) => (
+  <div
+    className="flight-log-row"
+    key={flight.id}
+  >
+      <div>
+        <span
+  className={`flight-status-dot ${getFlightStatusColor(flight)}`}
+  title={
+    getFlightStatusColor(flight) === "green"
+      ? "No linked discrepancies"
+      : getFlightStatusColor(flight) === "yellow"
+      ? "Linked non-grounding discrepancy"
+      : "Linked grounding or red discrepancy"
   }
-  async function save(list, action) {
-    const items = list.map((p) => ({ id: p.id, ...reviews[p.id], action }));
-    await read(db.rpc("apply_plan_batch", { aid, items }));
-    await refresh();
-    I(null);
-    onApproved?.();
-    M("Saved. Check Missing data for incomplete history.");
+/>
+      </div>
+
+      <div>{flight.flight_date || "—"}</div>
+
+      <div>
+        <strong>{flight.departure || "—"} → {flight.destination || "—"}</strong>
+      </div>
+
+      <div>
+        {flight.pilot || "—"}
+        {flight.copilot ? ` / ${flight.copilot}` : ""}
+      </div>
+
+      <div>
+        {flight.hobbs_out || "—"} → {flight.hobbs_in || "—"}
+      </div>
+
+      <div>
+        {flight.tach_out || "—"} → {flight.tach_in || "—"}
+      </div>
+
+      <div>{flight.flight_time || "—"} hrs</div>
+
+      <div>{flight.landings || 0}</div>
+<div>
+<button
+  type="button"
+  className="small-button"
+  onMouseDown={(e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setSelectedFlightLog(flight);
+    setShowFlightDetails(true);
+  }}
+>
+  Details
+</button>
+</div>
+          
+    </div>
+  ))}
+</div>
+  )}
+</section>
+
+                {canAddDiscrepancy() && (
+            <section className="card">
+            <div className="section-header-row">
+              <div>
+                <h2 className="section-title">Discrepancies</h2>
+                <p className="section-text">
+                  Add freeform pilot or maintenance notes. Photo and voice capture will be added next.
+                </p>
+              </div>
+            
+              <button
+                className="secondary-button"
+                onClick={() => setShowDiscrepancyForm(!showDiscrepancyForm)}
+              >
+                {showDiscrepancyForm ? "Cancel" : "+ Add Discrepancy"}
+              </button>
+            </div>
+
+{showDiscrepancyForm && (
+  <div className="collapsible-form">
+    <div className="form-grid">
+      <input className="input" placeholder="Short Title" value={discrepancyForm.title} onChange={(e) => setDiscrepancyForm({ ...discrepancyForm, title: e.target.value })} />
+
+      <select className="input" value={discrepancyForm.category} onChange={(e) => setDiscrepancyForm({ ...discrepancyForm, category: e.target.value })}>
+        <option value="airframe">Airframe</option>
+        <option value="avionics">Avionics</option>
+        <option value="electrical">Electrical</option>
+        <option value="engine">Engine</option>
+        <option value="propeller">Propeller</option>
+        <option value="landing_gear">Landing Gear</option>
+        <option value="environmental">Environmental / Cabin</option>
+        <option value="fuel">Fuel System</option>
+        <option value="hydraulic">Hydraulic System</option>
+        <option value="documentation">Documentation</option>
+        <option value="other">Other</option>
+      </select>
+
+      <select className="input" value={discrepancyForm.severity} onChange={(e) => setDiscrepancyForm({ ...discrepancyForm, severity: e.target.value })}>
+        <option value="yellow">Yellow — Non-grounding</option>
+        <option value="red">Red — Grounding / Do Not Fly</option>
+      </select>
+    </div>
+
+    <textarea className="input textarea" placeholder="Describe the discrepancy..." value={discrepancyForm.description} onChange={(e) => setDiscrepancyForm({ ...discrepancyForm, description: e.target.value })} />
+
+    <div className="discrepancy-actions">
+      <label className="checkbox-row">
+        <input
+          type="checkbox"
+          checked={discrepancyForm.is_grounding}
+          onChange={(e) =>
+            setDiscrepancyForm({
+              ...discrepancyForm,
+              is_grounding: e.target.checked,
+              severity: e.target.checked ? "red" : discrepancyForm.severity,
+            })
+          }
+        />
+        Grounding item / aircraft should not fly
+      </label>
+
+      <button className="primary-button" onClick={addDiscrepancy}>
+        Save Discrepancy
+      </button>
+    </div>
+  </div>
+)}
+              </section>
+              )}
+
+   {canManageMaintenance() && (
+  <section className="card">
+    <div className="section-header-row">
+      <div>
+        <h2 className="section-title">Maintenance</h2>
+        <p className="section-text">
+          Track recurring or one-time maintenance requirements such as oil changes,
+          annual inspections, IFR/static checks, ELT batteries, engine events, or
+          propeller events.
+        </p>
+      </div>
+
+      <button
+        className="secondary-button"
+        onClick={() => setShowMaintenanceForm(!showMaintenanceForm)}
+      >
+        {showMaintenanceForm ? "Cancel" : "+ Add Maintenance Event"}
+      </button>
+    </div>
+
+    {showMaintenanceForm && (
+      <div className="collapsible-form">
+        <div className="maintenance-grid">
+          <input
+            className="input"
+            placeholder="Item Name, e.g. Oil Change"
+            value={maintenanceForm.item_name}
+            onChange={(e) =>
+              setMaintenanceForm({
+                ...maintenanceForm,
+                item_name: e.target.value,
+              })
+            }
+          />
+
+<select
+  className="input"
+  value={maintenanceForm.component}
+  onChange={(e) =>
+    setMaintenanceForm({
+      ...maintenanceForm,
+      component: e.target.value,
+    })
   }
-  function card(p) {
-    const ev = events.find((e) => e.id === p.event_id);
-    const r = reviews[p.id] || {};
-    const edit = p.review_status === "approved";
-    const change = (key, v) =>
-      V({
-        ...reviews,
-        [p.id]: {
-          date: ev?.last_completed_date || "",
-          tach: ev?.last_completed_tach ?? "",
-          ...r,
-          [key]: v,
-        },
-      });
-    return (
-      <div className="mpentry" key={p.id}>
-        <label>
-          {p.review_status === "candidate" && (
+>
+  <option value="airframe">Airframe</option>
+  <option value="left_engine">Left Engine</option>
+  <option value="right_engine">Right Engine</option>
+  <option value="left_prop">Left Propeller</option>
+  <option value="right_prop">Right Propeller</option>
+  <option value="avionics">Avionics</option>
+  <option value="other">Other</option>
+</select>
+
+<select
+  className="input"
+  value={maintenanceForm.item_type}
+  onChange={(e) =>
+    setMaintenanceForm({
+      ...maintenanceForm,
+      item_type: e.target.value,
+    })
+  }
+>
+  <option value="inspection">Inspection</option>
+  <option value="service">Service</option>
+  <option value="replacement">Replacement</option>
+  <option value="overhaul">Overhaul</option>
+  <option value="compliance">Compliance</option>
+</select>
+
+          <select
+            className="input"
+            value={maintenanceForm.category}
+            onChange={(e) =>
+              setMaintenanceForm({
+                ...maintenanceForm,
+                category: e.target.value,
+              })
+            }
+          >
+            <option value="maintenance">Maintenance</option>
+            <option value="inspection">Inspection</option>
+            <option value="certification">Certification</option>
+            <option value="engine">Engine</option>
+            <option value="propeller">Propeller</option>
+            <option value="avionics">Avionics</option>
+            <option value="other">Other</option>
+          </select>
+
+          <select
+            className="input"
+            value={maintenanceForm.interval_type}
+            onChange={(e) =>
+              setMaintenanceForm({
+                ...maintenanceForm,
+                interval_type: e.target.value,
+              })
+            }
+          >
+            <option value="hours">Hours</option>
+            <option value="months">Months / Date</option>
+            <option value="both">Hours and Date</option>
+          </select>
+
+          <div>
+            <div className="field-label">Last Completed Date</div>
             <input
-              type="checkbox"
-              checked={!!r.selected}
-              onChange={(e) => change("selected", e.target.checked)}
+              className="input"
+              type="date"
+              value={maintenanceForm.last_completed_date}
+onChange={(e) => {
+  const lastDate = e.target.value;
+
+  setMaintenanceForm({
+    ...maintenanceForm,
+    last_completed_date: lastDate,
+    due_date: calculateDueDate(lastDate, maintenanceForm.interval_months),
+  });
+}}
             />
-          )}{" "}
-          <strong>
-            {p.plan_code?.startsWith("m0:")
-              ? displayName(p, parts).split(" — ")[0]
-              : p.item_name}
-          </strong>
-          {edit
-            ? " · Approved"
-            : p.review_status === "rejected"
-              ? " · Excluded"
-              : ""}
-        </label>
-        <span className="mpkind">
-          <Kind p={p} /> ·
-          {[
-            p.interval_hours && p.interval_hours + " h",
-            p.interval_months && p.interval_months + " months",
-          ]
-            .filter(Boolean)
-            .join(" or ")}
-        </span>
-        <details>
-          <summary>View details</summary>
-          {scope(p)&&<p>{scope(p)}</p>}
-          {p.applicability_text}{" "}
-          {/^https?:\/\//i.test(p.source_url) && (
+          </div>
+
+          <div>
+            <div className="field-label">Last Completed Tach</div>
+            <input
+              className="input"
+              placeholder="e.g. 3673"
+              value={maintenanceForm.last_completed_tach}
+              onChange={(e) =>
+                setMaintenanceForm({
+                  ...maintenanceForm,
+                  last_completed_tach: e.target.value,
+                })
+              }
+            />
+          </div>
+
+          <div>
+            <div className="field-label">Interval Hours</div>
+            <input
+              className="input"
+              placeholder="e.g. 50"
+              value={maintenanceForm.interval_hours}
+onChange={(e) => {
+  const intervalHours = e.target.value;
+
+  setMaintenanceForm({
+    ...maintenanceForm,
+    interval_hours: intervalHours,
+    due_tach: calculateDueTach(
+      maintenanceForm.last_completed_tach,
+      intervalHours
+    ),
+  });
+}}
+            />
+          </div>
+
+          <div>
+            <div className="field-label">Interval Months</div>
+            <input
+              className="input"
+              placeholder="e.g. 12"
+              value={maintenanceForm.interval_months}
+        onChange={(e) => {
+          const intervalMonths = e.target.value;
+        
+          setMaintenanceForm({
+            ...maintenanceForm,
+            interval_months: intervalMonths,
+            due_date: calculateDueDate(
+              maintenanceForm.last_completed_date,
+              intervalMonths
+            ),
+          });
+        }}
+            />
+          </div>
+
+          <div>
+            <div className="field-label">Due Tach</div>
+            <input
+              className="input"
+              placeholder="Auto or manual"
+              value={maintenanceForm.due_tach}
+              onChange={(e) =>
+                setMaintenanceForm({
+                  ...maintenanceForm,
+                  due_tach: e.target.value,
+                })
+              }
+            />
+          </div>
+
+          <div>
+            <div className="field-label">Due Date</div>
+            <input
+              className="input"
+              type="date"
+              value={maintenanceForm.due_date}
+              onChange={(e) =>
+                setMaintenanceForm({
+                  ...maintenanceForm,
+                  due_date: e.target.value,
+                })
+              }
+            />
+          </div>
+
+          <div>
+            <div className="field-label">Yellow Warning Threshold (%)</div>
+            <input
+              className="input"
+              placeholder="e.g. 5"
+              value={maintenanceForm.warning_percent}
+              onChange={(e) =>
+                setMaintenanceForm({
+                  ...maintenanceForm,
+                  warning_percent: e.target.value,
+                })
+              }
+            />
+          </div>
+        </div>
+
+        <textarea
+          className="input textarea"
+          placeholder="Maintenance notes..."
+          value={maintenanceForm.notes}
+          onChange={(e) =>
+            setMaintenanceForm({
+              ...maintenanceForm,
+              notes: e.target.value,
+            })
+          }
+        />
+
+        <button className="primary-button" onClick={addMaintenanceEvent}>
+          Save Maintenance Event
+        </button>
+      </div>
+    )}
+  </section>
+)}
+              <section className="card">
+  <h2 className="section-title">Aircraft Documents</h2>
+
+  <p className="section-text">
+    Upload annual inspections, invoices, discrepancy photos,
+    registrations, logbook images, and maintenance records.
+  </p>
+
+{canUploadDocuments() && (
+  <div className="document-upload-row">
+    <label className="upload-button">
+      {uploadingDocument ? "Uploading..." : "Upload Document"}
+
+      <input
+        type="file"
+        hidden
+        onChange={uploadAircraftDocument}
+      />
+    </label>
+  </div>
+)}
+                
+  {documents.length === 0 ? (
+    <div className="empty-small">
+      No aircraft documents uploaded yet.
+    </div>
+  ) : (
+    <div className="document-list">
+      {documents.map((doc) => {
+        const {
+          data: { publicUrl },
+        } = supabase.storage
+          .from("aircraft-documents")
+          .getPublicUrl(doc.file_path);
+
+        return (
+          <div className="document-item" key={doc.id}>
+            <div>
+              <div className="document-title">{doc.title}</div>
+
+              <div className="document-meta">
+                {doc.file_type || "Unknown type"}
+              </div>
+            </div>
+
             <a
-              style={{ color: "#7dd3fc" }}
-              href={p.source_url}
+              className="small-button"
+              href={publicUrl}
               target="_blank"
               rel="noreferrer"
             >
-              {p.source_title}
+              Open
             </a>
-          )}{" "}
-          {p.review_reason}
-        </details>
-        {ev && (
-          <p>
-            {ev.status} ·{" "}
-            {ev.history_status === "unknown" && "History needed · "}
-            {ev.due_date} {ev.due_tach != null && "Due tach " + ev.due_tach}
-          </p>
-        )}
-        {edit && ev?.status === "active" && (
-          <button
-            className="secondary-button"
-            onClick={() => change("selected", !r.selected)}
-          >
-            Edit history
-          </button>
-        )}
-        {edit &&
-          ev?.status === "active" &&
-          p.requirement_kind === "manufacturer" && (
-            <details>
-              <summary>Owner reminder · optional earlier interval</summary>
-              <form
-                key={JSON.stringify(saved.reminders?.[p.id])}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const f = new FormData(e.currentTarget);
-                  run(async () => {
-                    const h = Number(f.get("hours")),
-                      m = Number(f.get("months"));
-                    const reminders = { ...saved.reminders };
-                    if (h || m) reminders[p.id] = { h, m };
-                    else delete reminders[p.id];
-                    const next = { ...saved, reminders };
-                    await read(
-                      db
-                        .from("aircraft")
-                        .update({ maintenance_setup: next })
-                        .eq("id", aid)
-                        .eq("maintenance_setup", JSON.stringify(saved))
-                        .select("id")
-                        .single(),
-                    );
-                    storeSetup(next);
-                    S({ ...setup, reminders });
-                    M("Owner reminders updated.");
-                  });
-                }}
-              >
-                <p>
-                  Uses the same completion history. Leave both blank to remove.
-                  Original limits stay in effect.
-                </p>
-                {p.interval_hours != null && (
-                  <label>
-                    Hours
-                    <input
-                      className="input"
-                      name="hours"
-                      type="number"
-                      min="0.1"
-                      step="0.1"
-                      max={p.interval_hours}
-                      defaultValue={saved.reminders?.[p.id]?.h || ""}
-                    />
-                  </label>
-                )}
-                {p.interval_months != null && (
-                  <label>
-                    Months
-                    <input
-                      className="input"
-                      name="months"
-                      type="number"
-                      min="1"
-                      max={p.interval_months}
-                      defaultValue={saved.reminders?.[p.id]?.m || ""}
-                    />
-                  </label>
-                )}
-                <button className="secondary-button">Save reminder</button>
-              </form>
-            </details>
-          )}
-        {r.selected && p.requirement_kind==="manufacturer" && <Preview p={p} r={r} meter={aircraft.current_tach}/>}
-        {r.selected && (
-          <>
-            <p>
-              {scope(p)} Leave unknown history blank. Both limits apply when shown;
-              whichever comes first.
-            </p>
-            <div className="form-grid">
-              {p.interval_type !== "hours" && (
-                <label>
-                  Last completed date
-                  <input
-                    className="input"
-                    type="date"
-                    value={r.date || ""}
-                    onChange={(e) => change("date", e.target.value)}
-                  />
-                  Next:{" "}
-                  {due(
-                    r.date,
-                    p.interval_months,
-                    p.calendar_basis === "calendar_month",
-                  ) || "Unknown"}
-                </label>
-              )}
-              {p.interval_type !== "months" && (
-                <label>
-                  Last completed tach
-                  <input
-                    className="input"
-                    type="number"
-                    min="0"
-                    step="any"
-                    value={r.tach ?? ""}
-                    onChange={(e) => change("tach", e.target.value)}
-                  />
-                  Next:{" "}
-                  {r.tach == null || r.tach === ""
-                    ? "Unknown"
-                    : Number(r.tach) + Number(p.interval_hours)}
-                </label>
-              )}
-            </div>
-            <label>
-              <input
-                type="checkbox"
-                checked={!!r.confirmed}
-                onChange={(e) => change("confirmed", e.target.checked)}
-              />{" "}
-              I verified source, serial applicability and any aircraft tach
-              basis.
-            </label>
-            {edit ? (
-              <button
-                className="secondary-button"
-                onClick={() => run(() => save([p], "history"))}
-              >
-                Update history
-              </button>
-            ) : (
-              <>
-                <input
-                  className="input"
-                  value={r.reason || ""}
-                  placeholder="Maintenance notes (required for AD or exclusion)"
-                  onChange={(e) => change("reason", e.target.value)}
-                />
-                <button
-                  className="secondary-button"
-                  disabled={!r.reason?.trim()}
-                  onClick={() => run(() => save([p], "reject"))}
-                >
-                  Exclude with reason
-                </button>
-              </>
-            )}
-          </>
-        )}
-      </div>
-    );
-  }
-  if (!loaded)
-    return <p role="status">{msg || "Loading maintenance schedule…"}</p>;
-  return (
-    <fieldset
-      className="mp"
-      disabled={busy || !company?.id}
-      style={{ border: 0, minWidth: 0, padding: 0 }}
-    >
-      <style>{`.mp .mpgroup{background:#132543;border:1px solid #ffffff25;border-radius:12px;padding:12px}.mpgroup>summary{font-weight:bold;padding:4px}.mpgroup[open]>summary{margin-bottom:10px}.mp .mpentry{border-top:1px solid #ffffff22;padding:10px 0;font-size:14px;margin-top:6px}.mp .mpentry details{margin:4px 0;color:#b9cfea}.mpkind{float:right;font-size:13px}.mpentry details{clear:both}.mp .mpentry label{display:inline-block}.mp .mpentry .form-grid label{display:block}@media(max-width:800px){.mpkind{float:none;display:block;margin-top:4px}}.mp .mpbar{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.mp .secondary-button{width:auto;padding:8px 12px;margin:0}.mp [aria-pressed=true]{background:#245ac0}.mp .mpline{display:grid;grid-template-columns:2fr 1.5fr 1fr auto;gap:12px;align-items:center;padding:14px 0;border-top:1px solid #ffffff30;font-size:14px;overflow-wrap:anywhere}.mp small{display:block;color:#c4d2e6;margin:5px 0}.mp .card{margin:8px 0;padding:16px}.mp details{margin:14px 0}.mp summary{cursor:pointer}.mp input[type=checkbox]{width:auto;accent-color:#398bff}@media(max-width:720px){.mp .mpline{grid-template-columns:1fr 1fr}}`}</style>
-      {waiting.length > 0 && (
-        <p>
-          Shared magneto proposals paused. Open setup and build the checklist
-          once to review each magneto separately. No history will be copied.
-        </p>
-      )}
-      <Schedule
-        rows={rows}
-        parts={parts}
-        reminders={saved.reminders || {}}
-        events={events}
-        aircraft={aircraft}
-        inspect={(e) => I(e.id)}
-      />
-      {event && (
-        <div className="card">
-          <button className="secondary-button" onClick={() => I(null)}>
-            Close details
-          </button>
-          <p>
-            {displayName(linked || event, parts)} · Last completed:{" "}
-            {event.last_completed_date || "—"}{" "}
-            {event.last_completed_tach != null
-              ? "Tach " + event.last_completed_tach
-              : ""}
-          </p>
-          {event.notes}
-          {linked && card(linked)}
-        </div>
-      )}
-      <p role="status">{msg}</p>
-      <div className="mpbar">
-        <button
-          className="secondary-button"
-          aria-expanded={open}
-          onClick={() => O(!open)}
-        >
-          {open ? "Hide setup" : "Configure aircraft & build checklist"}
-        </button>
-      </div>
-      {open && (
-        <>
-          <h3>Build my maintenance plan · {aircraft.tail_number}</h3>
-          <p>
-            {aircraft.make} {aircraft.model} · S/N{" "}
-            {aircraft.serial_number || "needed"}
-          </p>
-          <div className="form-grid">
-            {Object.entries({
-              jurisdiction: "Jurisdiction",
-              program: "Inspection program",
-              ifr: "IFR in controlled airspace?",
-              elt: "Required ELT?",
-              transponder: "ATC transponder used?",
-              for_hire:
-                "Covered passenger for hire or paid instruction with aircraft provided?",
-            }).map(([k, n]) =>
-              choice(
-                n,
-                setup[k],
-                k === "jurisdiction"
-                  ? { us: "United States", other: "Other" }
-                  : k === "program"
-                    ? {
-                        annual: "Eligible Part 91 annual",
-                        progressive: "Progressive",
-                        "91_409f": "91.409(f)",
-                        other: "Other / approved program",
-                      }
-                    : { yes: "Yes", no: "No", unknown: "Not sure" },
-                (v) => {
-                  S({ ...setup, [k]: v });
-                  A(false);
-                  V({});
-                },
-              ),
-            )}
           </div>
-          {parts.map((c) => (
-            <p key={c.id}>
-              {c.position} {c.make} {c.model} · {c.serial_number} ·{" "}
-              {matches.some((t) => t.component_id === c.id)
-                ? "Service template available"
-                : "No component template"}{" "}
-              {continental(c) && (
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={!!setup["mag_" + c.id]}
-                    onChange={(e) => {
-                      S({ ...setup, ["mag_" + c.id]: e.target.checked });
-                      A(false);
-                      V({});
-                    }}
-                  />{" "}
-                  Conventional magnetos confirmed (no FADEC){" "}
-                </label>
-              )}{" "}
-              <button className="secondary-button" onClick={() => D(c)}>
-                Edit
-              </button>
-            </p>
-          ))}
-          <details open={!!draft.id}>
-            <summary>Add or edit installed equipment</summary>
-            <div className="form-grid">
-              {choice(
-                "Type",
-                draft.component_type,
-                {
-                  engine: "Engine",
-                  propeller: "Propeller",
-                  appliance: "Equipment / Avionics",
-                  stc: "STC",
-                },
-                (v) => D({ ...draft, component_type: v }),
-              )}
-              {["position", "make", "model", "serial_number"].map((k) => (
-                <input
-                  className="input"
-                  key={k}
-                  placeholder={k.replace("_", " ")}
-                  value={draft[k]}
-                  onChange={(e) => D({ ...draft, [k]: e.target.value })}
-                />
-              ))}
-              {draft.component_type === "engine" &&
-                choice(
-                  "Oil system",
-                  draft.oil_system,
-                  {
-                    filter: "Full-flow filter",
-                    screen: "Pressure screen",
-                    unknown: "Unknown",
-                  },
-                  (v) => D({ ...draft, oil_system: v }),
-                )}
-            </div>
-            <button
-              className="secondary-button"
-              disabled={!draft.make.trim() || !draft.model.trim()}
-              onClick={() =>
-                run(async () => {
-                  const t = db.from("aircraft_components");
-                  await read(
-                    draft.id
-                      ? t.update({ ...draft, ...base }).eq("id", draft.id)
-                      : t.insert({ ...draft, ...base }),
-                  );
-                  if (draft.id) S({ ...setup, ["mag_" + draft.id]: false });
-                  D(empty);
-                  A(false);
-                  await refresh();
-                })
-              }
-            >
-              Save component
-            </button>
-            <button onClick={() => D(empty)}>Cancel</button>
-          </details>
-          <p>
-            Selected FAA inspections, Lycoming oil services and Continental M-0
-            examples only. Check current manuals, modifications and existing
-            events for overlap. ADs and propeller tasks require manual review.
-            Equipment changes do not retire existing events.
-          </p>
-          <button className="primary-button" onClick={() => run(build)}>
-            Build suggested checklist
-          </button>
-        </>
-      )}
-      {ready && (
-        <details key={msg} open={!!msg && pending.length > 0}>
-          <summary>
-            Review checklist · {pending.length} pending · {chosen.length}{" "}
-            selected
-          </summary>
-          {!pending.length && <p>No pending suggestions.</p>}
-          {[...groups].map(([name, items]) => (
-            <details className="mpgroup" key={name}>
-              <summary>
-                {name} · {items.length}
-              </summary>
-              {items[0].category !== "ad" && (
-                <button
-                  className="secondary-button"
-                  onClick={() => {
-                    const selected = !items.every(
-                      (p) => reviews[p.id]?.selected,
-                    );
-                    const next = { ...reviews };
-                    for (const p of items)
-                      next[p.id] = {
-                        date: "",
-                        tach: "",
-                        ...next[p.id],
-                        selected,
-                      };
-                    V(next);
-                  }}
-                >
-                  {items.every((p) => reviews[p.id]?.selected)
-                    ? "Clear selection"
-                    : "Select all in group"}
-                </button>
-              )}
-              {items.map(card)}
-            </details>
-          ))}
-          {ready && (
-            <button
-              className="primary-button"
-              disabled={!chosen.length}
-              onClick={() => run(() => save(chosen, "save"))}
-            >
-              Save maintenance plan ({chosen.length})
-            </button>
+        );
+      })}
+    </div>
+  )}
+</section>
+            </>
           )}
-        </details>
-      )}
-      <details>
-        <summary>Add a custom recurring service or AD</summary>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            const form = e.currentTarget,
-              f = Object.fromEntries(new FormData(form));
-            run(async () => {
-              if (!f.interval_hours && !f.interval_months)
-                throw Error("Enter a verified interval.");
-              if (!/^https?:\/\//i.test(f.source_url))
-                throw Error("Enter a source URL.");
-              await read(
-                db.from("maintenance_proposals").insert({
-                  ...base,
-                  ...f,
-                  component_id: f.component_id || null,
-                  item_type: f.category === "ad" ? "compliance" : "service",
-                  interval_hours: f.interval_hours || null,
-                  interval_months: f.interval_months || null,
-                  interval_type: f.interval_hours
-                    ? f.interval_months
-                      ? "both"
-                      : "hours"
-                    : "months",
-                }),
-              );
-              form.reset();
-              await refresh();
-              M(
-                ready
-                  ? "Added for review."
-                  : "Build the checklist to review changes.",
-              );
-            });
+
+          
+{showFlightDetails && selectedFlightLog && (
+  <div className="modal-backdrop">
+    <div className="modal-card">
+      <div className="section-header-row">
+        <div>
+          <h2 className="section-title">
+            Flight Details
+          </h2>
+          <p className="section-text">
+            {selectedFlightLog.departure || "—"} →{" "}
+            {selectedFlightLog.destination || "—"} ·{" "}
+            {selectedFlightLog.flight_date || "No date"}
+          </p>
+        </div>
+
+        <button
+          className="small-button"
+          onClick={() => {
+            setShowFlightDetails(false);
+            setSelectedFlightLog(null);
           }}
         >
-          <select className="input" name="component_id">
-            <option value="">Airframe</option>
-            {parts.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.position} {c.model}
-              </option>
-            ))}
-          </select>
-          <select className="input" name="category">
-            <option value="maintenance">Service</option>
-            <option value="ad">AD candidate</option>
-          </select>
-          {[
-            "item_name",
-            "source_title",
-            "source_url",
-            "applicability_text",
-            "interval_hours",
-            "interval_months",
-          ].map((k) => (
-            <input
-              key={k}
-              className="input"
-              name={k}
-              placeholder={k.replace("_", " ")}
-              required={!k.startsWith("interval")}
-              type={k.startsWith("interval") ? "number" : "text"}
-              min="0.1"
-              step={k === "interval_months" ? "1" : "any"}
-            />
-          ))}
-          <select className="input" name="calendar_basis">
-            <option value="elapsed_month">Elapsed months</option>
-            <option value="calendar_month">End of calendar month</option>
-          </select>
-          <button className="secondary-button">Add candidate</button>
-        </form>
-      </details>
-      <details>
-        <summary>Exclusions and inactive records</summary>
-        {visible
-          .filter(
-            (p) =>
-              p.review_status !== "candidate" &&
-              !events.some((e) => e.id === p.event_id && e.status === "active"),
-          )
-          .map(card)}
-      </details>
-    </fieldset>
-  );
-}
-const norm = (s) =>
-  String(s || "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, "");
-function continental(c) {
-  return (
-    c.component_type === "engine" &&
-    /^(continental(motors|aerospace(technologies)?)?|teledynecontinental(motors)?|tcm)$/.test(
-      norm(c.make),
-    ) &&
-    /^(io520cb|gtsio520[ln]|io550[bce]|io470[lmn])$/.test(norm(c.model))
-  );
-}
-function catalog(a, s, parts, rows = []) {
-  const list = suggestions(a, s, parts);
-  for (const c of parts.filter(continental)) {
-    if (!s["mag_" + c.id]) continue;
-    const suffix = [
-      c.position,
-      c.model,
-      c.serial_number || String(c.id).slice(0, 6),
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    function add(key, title, h, m) {
-      list.push({
-        code: "m0:" + key + ":" + c.id + ":" + norm(suffix),
-        component_id: c.id,
-        item_name: title + " — " + suffix,
-        category: "maintenance",
-        item_type: key.startsWith("oil") ? "service" : "inspection",
-        calendar_basis: "elapsed_month",
-        requirement_kind: "manufacturer",
-        interval_hours: h,
-        interval_months: m,
-        source_title:
-          "Continental M-0 · §3-2 and Table 6-2 · Change 1 (archived copy)",
-        source_url:
-          "https://www.csobeech.com/files/TCM_MaintenanceManual_2023.pdf#search=Table%206-2",
-        applicability_text:
-          "Routine conventional magneto engines only. Verify current engine, accessory and STC instructions, serial applicability, time basis and earlier triggers. Annual items use a 12-month planning reminder. Check overlap with other service visits.",
-      });
-    }
-    if (c.oil_system === "filter")
-      add("oil-filter", "Oil & filter service", 50, 4);
-    if (c.oil_system === "screen")
-      add("oil-screen", "Oil & screen service", 25, 4);
-    add("50", "50-hour engine service", 50, 4);
-    add("100", "100-hour engine service", 100, 12);
-    add("500", "500-hour engine service", 500, null);
-    add("injectors", "Fuel injector nozzle cleaning", 300, 12);
-    const shared = rows.find(
-      (p) => p.component_id === c.id && p.plan_code?.startsWith("m0:mag:"),
-    );
-    if (shared && shared.review_status !== "candidate") continue;
-    for (const side of ["Left", "Right"])
-      add("mag-" + side.toLowerCase(), side + " magneto inspection", 500, 48);
-  }
-  return list;
-}
-const day = (d) => Date.parse(d + "T00:00:00Z") / 86400000;
-function status(e, tach, today) {
-  const days = e.due_date ? day(e.due_date) - day(today) : null;
-  const hrs =
-    e.due_tach != null && tach != null && tach !== ""
-      ? Number(e.due_tach) - Number(tach)
-      : null;
-  const missing =
-    (e.interval_type !== "hours" && days == null) ||
-    (e.interval_type !== "months" && hrs == null);
-  const level =
-    days < 0 || hrs < 0
-      ? 0
-      : days === 0 || hrs === 0
-        ? 1
-        : missing
-          ? 2
-          : (days != null && days <= 30) ||
-              (hrs != null &&
-                hrs <=
-                  (Number(e.interval_hours) * (e.warning_percent ?? 5)) / 100)
-            ? 3
-            : 4;
-  const left = [
-    days != null &&
-      (days === 0
-        ? "Today"
-        : Math.abs(days) + " days " + (days < 0 ? "late" : "left")),
-    hrs != null &&
-      Math.abs(hrs).toFixed(1) + " h " + (hrs < 0 ? "past" : "left"),
-  ].filter(Boolean);
-  return { level, missing, left: left.join(" · "), days, hrs };
-}
-function Schedule({
-  rows = [],
-  parts = [],
-  reminders = {},
-  events,
-  aircraft,
-  inspect,
-}) {
-  const [filter, F] = useState("All");
-  const now = new Date();
-  const today = new Date(now.getTime() - now.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 10);
-  const items = events
-    .filter((e) => e.status === "active")
-    .map((e) => {
-      const proposal = rows.find((p) => p.event_id === e.id);
-      const owner = ownerDue(
-        e,
-        reminders[proposal?.id],
-        aircraft.current_tach,
-        today,
-      );
-      return {
-        ...e,
-        proposal,
-        owner,
-        ...status(e, aircraft.current_tach, today),
-      };
-    })
-    .sort(
-      (a, b) =>
-        a.level - b.level ||
-        (a.days ?? Infinity) - (b.days ?? Infinity) ||
-        (a.hrs ?? Infinity) - (b.hrs ?? Infinity),
-    );
-  const labels = [
-    "Overdue",
-    "Due now",
-    "History / meter needed",
-    "Due soon",
-    "Scheduled",
-  ];
-  const palette = ["#ff9393", "#ffbd77", "#efc680", "#fadc82", "#64e1be"];
-  const groups = {
-    All: items,
-    "Needs attention": items.filter((e) => e.level < 4 || e.owner?.level < 4),
-    "Missing data": items.filter((e) => e.missing || e.owner?.missing),
-  };
-  return (
-    <section>
-      <h3>Maintenance schedule · {aircraft.tail_number}</h3>
-      <div className="mpbar">
-        {Object.entries(groups).map(([k, v]) => (
-          <button
-            type="button"
-            className="secondary-button"
-            key={k}
-            aria-pressed={filter === k}
-            onClick={() => F(k)}
-          >
-            {k} · {v.length}
-          </button>
-        ))}
+          Close
+        </button>
       </div>
-      {!items.length ? (
-        <p>No active items. Start with aircraft configuration below.</p>
-      ) : !groups[filter].length ? (
-        <p>No items in this view.</p>
-      ) : (
-        groups[filter].map((e) => (
-          <div className="mpline" key={e.id}>
-            <div>
-              <b>{displayName(e.proposal || e, parts)}</b>
-              {e.proposal && (
-                <small>
-                  <Kind p={e.proposal} />
-                </small>
-              )}
-              {e.owner && (
-                <small>
-                  Owner reminder · {e.owner.due_date}{" "}
-                  {e.owner.due_tach != null ? "Tach " + e.owner.due_tach : ""} ·{" "}
-                  {e.owner.label}
-                </small>
-              )}
-              <small>
-                {e.component?.replaceAll("_", " ")} ·{" "}
-                {e.interval_hours ? e.interval_hours + " h" : ""}
-                {e.interval_type === "both" ? " or " : ""}
-                {e.interval_months ? e.interval_months + " mo" : ""}
-              </small>
-            </div>
-            <div>
-              {e.due_date || ""}{" "}
-              {e.due_tach != null ? "Tach " + e.due_tach : ""}
-              <small>
-                {e.left}
-                {e.missing ? " · Incomplete limits" : ""}
-              </small>
-            </div>
-            <b style={{ color: palette[e.level] }}>{labels[e.level]}</b>
-            <button
-              type="button"
-              className="secondary-button"
-              onClick={() => inspect(e)}
-            >
-              Details
-            </button>
-          </div>
-        ))
-      )}
-      <small>
-        Due soon: within 30 days or the configured hour warning. Either limit
-        can trigger an alert.
-      </small>
-    </section>
+
+      <div className="detail-grid">
+        <div>
+          <strong>Pilot</strong>
+          <p>{selectedFlightLog.pilot || "—"}</p>
+        </div>
+
+        <div>
+          <strong>Co-Pilot</strong>
+          <p>{selectedFlightLog.copilot || "—"}</p>
+        </div>
+
+        <div>
+          <strong>Hobbs</strong>
+          <p>
+            {selectedFlightLog.hobbs_out || "—"} →{" "}
+            {selectedFlightLog.hobbs_in || "—"}
+          </p>
+        </div>
+
+        <div>
+          <strong>Tach</strong>
+          <p>
+            {selectedFlightLog.tach_out || "—"} →{" "}
+            {selectedFlightLog.tach_in || "—"}
+          </p>
+        </div>
+
+        <div>
+          <strong>Flight Time</strong>
+          <p>{selectedFlightLog.flight_time || "—"} hrs</p>
+        </div>
+
+        <div>
+          <strong>Landings</strong>
+          <p>{selectedFlightLog.landings || 0}</p>
+        </div>
+      </div>
+
+      <div className="modal-actions">
+ <button
+    className="secondary-button"
+    onClick={() => startEditFlight(selectedFlightLog)}
+  >
+    Edit Flight
+  </button>
+        <button
+          className="primary-button"
+         onClick={() => {
+  alert("Flight-linked discrepancy creation coming next.");
+
+  setDiscrepancyForm({
+    title: "",
+    description: "",
+    category: "other",
+    severity: "yellow",
+    is_grounding: false,
+    flight_log_id: selectedFlightLog.id,
+  });
+
+  setShowFlightDetails(false);
+}}
+        >
+          + Add Discrepancy to This Flight
+        </button>
+      </div>
+    </div>
+  </div>
+)}
+
+          
+        </main>
+      </div>
+    </div>
   );
-}
-
-function cap(x) {
-  return x.charAt(0).toUpperCase() + x.slice(1);
-}
-function clean(p, parts) {
-  const c = parts.find((c) => c.id === p.component_id);
-  if (!c || c.serial_number || !p.plan_code?.startsWith("m0:"))
-    return p.item_name;
-  const end = " · " + String(c.id).slice(0, 6);
-  return p.item_name.endsWith(end)
-    ? p.item_name.slice(0, -end.length)
-    : p.item_name;
-}
-function Kind({ p }) {
-  const [label, color] =
-    p.category === "ad"
-      ? ["AD · verify applicability", "#ffaaaa"]
-      : p.requirement_kind === "manufacturer"
-        ? ["Recommended", "#90caff"]
-        : p.requirement_kind === "regulatory"
-          ? ["Required if applicable", "#ffaaaa"]
-          : ["Custom", "#75ebc0"];
-  return <span style={{ color }}>{label}</span>;
-}
-
-function ownerDue(e, r, tach, today) {
-  if (!r || !(r.h || r.m)) return null;
-  const o = {
-    interval_type: r.h && r.m ? "both" : r.h ? "hours" : "months",
-    interval_hours: r.h,
-    due_date: r.m ? due(e.last_completed_date, r.m, false) || null : null,
-    due_tach:
-      r.h && e.last_completed_tach != null
-        ? Number((Number(e.last_completed_tach) + r.h).toFixed(2))
-        : null,
-  };
-  const st = status(o, tach, today);
-  return {
-    ...o,
-    ...st,
-    label: [
-      r.h ? r.h + " h" : "",
-      r.m ? r.m + " mo" : "",
-      ["Past reminder", "Today / now", "Missing data", "Soon", "Scheduled"][
-        st.level
-      ],
-      st.left,
-    ]
-      .filter(Boolean)
-      .join(" · "),
-  };
-}
-
-function displayName(p,parts){
- const name=clean(p,parts)
- if(p.plan_code?.startsWith("m0:50:"))return name.replace("50-hour engine service","Recurring 50-hour engine inspection")
- if(p.plan_code?.startsWith("m0:100:"))return name.replace("100-hour engine service","100-hour / annual engine inspection")
- return name
-}
-function scope(p){
- const key=p.plan_code?.split(":")
- if(key?.[0]!=="m0")return ""
- if(key[1]==="50")return "M-0 §6-4.3 · Recurring inspection, separate from initial service. Record only if the inspection is documented."
- if(key[1]==="100")return "M-0 §6-4.4 · 100 hours or annually. The date is a 12-month planning reminder. This entry does not update the aircraft annual."
- if(key[1].startsWith("oil-"))return "Oil service only. This does not reset the inspection or the other engine."
- return ""
-}
-function Preview({p,r,meter}){
- const now=new Date()
- const today=new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,10)
- const plan=ownerDue({last_completed_date:r.date,last_completed_tach:r.tach===""?null:r.tach},{h:Number(p.interval_hours),m:Number(p.interval_months)},meter,today)
- return <small style={{clear:"both",paddingTop:6}}>Reference countdown · {plan?.left||"Awaiting history"}{plan?.missing&&plan.left?" · Incomplete data":""}</small>
 }
