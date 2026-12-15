@@ -1,108 +1,801 @@
-import {useState,useEffect} from "react"
-import {supabase as db} from "../supabaseClient"
-import {suggestions,due} from "../lib/maintenancePlan"
+import { useState, useEffect } from "react";
+import { supabase as db } from "../supabaseClient";
+import { suggestions, due } from "../lib/maintenancePlan";
 
-const empty={component_type:"engine",position:"",make:"",model:"",serial_number:"",oil_system:"unknown"}
-async function read(request){
- const {data,error}=await request
- if(error)throw error
- return data
+const empty = {
+  component_type: "engine",
+  position: "",
+  make: "",
+  model: "",
+  serial_number: "",
+  oil_system: "unknown",
+};
+async function read(request) {
+  const { data, error } = await request;
+  if (error) throw error;
+  return data;
 }
-export default function MaintenanceOnboarding({aircraft,company,onApproved}){
- const [setup,S]=useState(aircraft.maintenance_setup||{})
- const [parts,P]=useState([]),[rows,R]=useState([]),[events,E]=useState([])
- const [draft,D]=useState(empty),[reviews,V]=useState({}),[msg,M]=useState("")
- const [busy,B]=useState(true),[ready,A]=useState(false)
- const aid=aircraft.id,base={aircraft_id:aid,company_id:company?.id}
- async function refresh(){
- const [parts,rows,events]=await Promise.all(["aircraft_components","maintenance_proposals","aircraft_maintenance_events"].map(t=>read(db.from(t).select("*").eq("aircraft_id",aid))))
- P(parts);R(rows);E(events);V({})
- }
- async function run(fn){
- B(true);M("")
- try{await fn()}catch(e){M(e.message)}finally{B(false)}
- }
- useEffect(()=>{run(refresh)},[aid])
- const matches=suggestions(aircraft,setup,parts)
- const visible=rows.filter(p=>!p.plan_code||matches.some(t=>t.code===p.plan_code&&t.interval_hours==p.interval_hours&&t.item_name===p.item_name)||p.review_status!=="candidate")
- const chosen=visible.filter(p=>p.review_status==="candidate"&&reviews[p.id]?.selected)
- function choice(name,value,options,change){
- return <label key={name}>{name}<select className="input" value={value||""} onChange={e=>change(e.target.value)}><option value="">Choose…</option>{Object.entries(options).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
- }
- async function build(){
- if(!aircraft.make||!aircraft.model||!aircraft.serial_number)throw Error("Add make, model and serial in Aircraft Management first.")
- if(!setup.jurisdiction||!setup.program)throw Error("Select jurisdiction and inspection program.")
- if(draft.make||draft.model)throw Error("Save your component first.")
- if(setup.program==="annual"&&/441|conquest ii/i.test(aircraft.model))throw Error("Review selected inspection program for this aircraft.")
- await read(db.from("aircraft").update({maintenance_setup:setup}).eq("id",aid).select("id").single())
- const add=matches.filter(t=>!rows.some(p=>p.plan_code===t.code)).map(({code,...t})=>({...base,...t,plan_code:code,interval_type:t.interval_hours?(t.interval_months?"both":"hours"):"months"}))
- if(add.length)await read(db.from("maintenance_proposals").insert(add))
- await refresh();A(true);M(add.length+" new suggestions. Unanswered questions omit associated inspections.")
- }
- async function save(list,action){
- const items=list.map(p=>({id:p.id,...reviews[p.id],action}))
- await read(db.rpc("apply_plan_batch",{aid,items}))
- await refresh();onApproved?.();M("Saved. Review any missing history below.")
- }
- function card(p){
- const ev=events.find(e=>e.id===p.event_id)
- const r=reviews[p.id]||{}
- const edit=p.review_status==="approved"
- const change=(key,v)=>V({...reviews,[p.id]:{date:ev?.last_completed_date||"",tach:ev?.last_completed_tach??"",...r,[key]:v}})
- return <div className="card" key={p.id}>
- <label>{p.review_status==="candidate"&&<input type="checkbox" checked={!!r.selected} onChange={e=>change("selected",e.target.checked)}/>} <strong>{p.item_name}</strong> · {p.review_status}</label>
- <p>{p.category==="ad"?"AD · review separately":p.requirement_kind==="manufacturer"?"Manufacturer guidance":p.requirement_kind==="regulatory"?"Required if applicable":"Custom source"} · {[p.interval_hours&&p.interval_hours+" h",p.interval_months&&p.interval_months+" months"].filter(Boolean).join(" or ")}</p>
- <details><summary>View details</summary>{p.applicability_text} {/^https?:\/\//i.test(p.source_url)&&<a style={{color:"#7dd3fc"}} href={p.source_url} target="_blank" rel="noreferrer">{p.source_title}</a>} {p.review_reason}</details>
- {ev&&<p>{ev.status} · {ev.history_status==="unknown"&&"History needed · "}{ev.due_date} {ev.due_tach!=null&&"Due tach "+ev.due_tach}</p>}
- {edit&&ev?.status==="active"&&<button className="secondary-button" onClick={()=>change("selected",!r.selected)}>Edit history</button>}
- {r.selected&&<>
- <p>Leave unknown history blank. Both limits apply when shown; whichever comes first.</p>
- <div className="form-grid">
- {p.interval_type!=="hours"&&<label>Last completed date<input className="input" type="date" value={r.date||""} onChange={e=>change("date",e.target.value)}/>Next: {due(r.date,p.interval_months,p.calendar_basis==="calendar_month")||"Unknown"}</label>}
- {p.interval_type!=="months"&&<label>Last completed tach<input className="input" type="number" min="0" step="any" value={r.tach??""} onChange={e=>change("tach",e.target.value)}/>Next: {r.tach===""?"Unknown":Number(r.tach)+Number(p.interval_hours)}</label>}
- </div>
- <label><input type="checkbox" checked={!!r.confirmed} onChange={e=>change("confirmed",e.target.checked)}/> I verified source, serial applicability and any aircraft tach basis.</label>
- {edit?<button className="secondary-button" onClick={()=>run(()=>save([p],"history"))}>Update history</button>:<>
- <input className="input" placeholder="Review notes (required for AD or exclusion)" onChange={e=>change("reason",e.target.value)}/>
- <button className="secondary-button" disabled={!r.reason?.trim()} onClick={()=>run(()=>save([p],"reject"))}>Exclude with reason</button></>}
- </>}
- </div>
- }
- return <fieldset disabled={busy||!company?.id} style={{border:0,minWidth:0}}>
- <h3>Build my maintenance plan · {aircraft.tail_number}</h3>
- <p>{aircraft.make} {aircraft.model} · S/N {aircraft.serial_number||"needed"}</p>
- <div className="form-grid">{Object.entries({jurisdiction:"Jurisdiction",program:"Inspection program",ifr:"IFR in controlled airspace?",elt:"Required ELT?",transponder:"ATC transponder used?",for_hire:"Covered passenger for hire or paid instruction with aircraft provided?"}).map(([k,n])=>choice(n,setup[k],k==="jurisdiction"?{us:"United States",other:"Other"}:k==="program"?{annual:"Eligible Part 91 annual",progressive:"Progressive","91_409f":"91.409(f)",other:"Other / approved program"}:{yes:"Yes",no:"No",unknown:"Not sure"},v=>{S({...setup,[k]:v});A(false);V({})}))}</div>
- {parts.map(c=><p key={c.id}>{c.position} {c.make} {c.model} · {c.serial_number} · {matches.some(t=>t.component_id===c.id)?"Oil template available":"No component template"} <button className="secondary-button" onClick={()=>D(c)}>Edit</button></p>)}
- <details open={!!draft.id}><summary>Add or edit installed equipment</summary>
- <div className="form-grid">{choice("Type",draft.component_type,{engine:"Engine",propeller:"Propeller",appliance:"Equipment / Avionics",stc:"STC"},v=>D({...draft,component_type:v}))}
- {["position","make","model","serial_number"].map(k=><input className="input" key={k} placeholder={k.replace("_"," ")} value={draft[k]} onChange={e=>D({...draft,[k]:e.target.value})}/>)}
- {draft.component_type==="engine"&&choice("Oil system",draft.oil_system,{filter:"Full-flow filter",screen:"Pressure screen",unknown:"Unknown"},v=>D({...draft,oil_system:v}))}</div>
- <button className="secondary-button" disabled={!draft.make.trim()||!draft.model.trim()} onClick={()=>run(async()=>{
- const t=db.from("aircraft_components")
- await read(draft.id?t.update({...draft,...base}).eq("id",draft.id):t.insert({...draft,...base}))
- D(empty);A(false);await refresh()
- })}>Save component</button><button onClick={()=>D(empty)}>Cancel</button></details>
- <p>Starter coverage: FAA periodic inspections and selected Lycoming oil services. No automatic AD, Continental, propeller or airframe manual search. Verify your program and existing events before adding items.</p>
- <button className="primary-button" onClick={()=>run(build)}>Build suggested checklist</button>
- <p role="status">{msg}</p>
- {ready&&visible.filter(p=>p.review_status==="candidate").map(card)}
- {ready&&<button className="primary-button" disabled={!chosen.length} onClick={()=>run(()=>save(chosen,"save"))}>Save maintenance plan ({chosen.length})</button>}
- <details><summary>Add a custom recurring service or AD</summary>
- <form onSubmit={e=>{
- e.preventDefault()
- const form=e.currentTarget,f=Object.fromEntries(new FormData(form))
- run(async()=>{
- if(!f.interval_hours&&!f.interval_months)throw Error("Enter a verified interval.")
- if(!/^https?:\/\//i.test(f.source_url))throw Error("Enter a source URL.")
- await read(db.from("maintenance_proposals").insert({...base,...f,component_id:f.component_id||null,item_type:f.category==="ad"?"compliance":"service",interval_hours:f.interval_hours||null,interval_months:f.interval_months||null,interval_type:f.interval_hours?(f.interval_months?"both":"hours"):"months"}))
- form.reset();await refresh();M("Added for review. Build checklist to review.")
- })
- }}>
- <select className="input" name="component_id"><option value="">Airframe</option>{parts.map(c=><option key={c.id} value={c.id}>{c.position} {c.model}</option>)}</select>
- <select className="input" name="category"><option value="maintenance">Service</option><option value="ad">AD candidate</option></select>
- {["item_name","source_title","source_url","applicability_text","interval_hours","interval_months"].map(k=><input key={k} className="input" name={k} placeholder={k.replace("_"," ")} required={!k.startsWith("interval")} type={k.startsWith("interval")?"number":"text"} min="0.1" step={k==="interval_months"?"any":"any"}/>)}
- <select className="input" name="calendar_basis"><option value="elapsed_month">Elapsed months</option><option value="calendar_month">End of calendar month</option></select>
- <button className="secondary-button">Add candidate</button></form></details>
- <h4>Saved plan and exclusions</h4>{visible.filter(p=>p.review_status!=="candidate").map(card)}
- </fieldset>
+export default function MaintenanceOnboarding({
+  aircraft,
+  company,
+  onApproved,
+}) {
+  return <Plan key={aircraft.id} {...{ aircraft, company, onApproved }} />;
+}
+function Plan({ aircraft, company, onApproved }) {
+  const [open, O] = useState(false),
+    [detail, I] = useState(null),
+    [loaded, L] = useState(false);
+  const [setup, S] = useState(aircraft.maintenance_setup || {});
+  const [parts, P] = useState([]),
+    [rows, R] = useState([]),
+    [events, E] = useState([]);
+  const [draft, D] = useState(empty),
+    [reviews, V] = useState({}),
+    [msg, M] = useState("");
+  const [busy, B] = useState(true),
+    [ready, A] = useState(false);
+  const aid = aircraft.id,
+    base = { aircraft_id: aid, company_id: company?.id };
+  async function refresh() {
+    const [parts, rows, events] = await Promise.all(
+      [
+        "aircraft_components",
+        "maintenance_proposals",
+        "aircraft_maintenance_events",
+      ].map((t) => read(db.from(t).select("*").eq("aircraft_id", aid))),
+    );
+    P(parts);
+    R(rows);
+    E(events);
+    V({});
+    return events;
+  }
+  async function run(fn) {
+    B(true);
+    M("");
+    try {
+      await fn();
+    } catch (e) {
+      M(e.message);
+    } finally {
+      B(false);
+    }
+  }
+  useEffect(() => {
+    run(async () => {
+      const a = await read(
+        db.from("aircraft").select("maintenance_setup").eq("id", aid).single(),
+      );
+      S(a.maintenance_setup || {});
+      const ev = await refresh();
+      O(!ev.some((e) => e.status === "active"));
+      A(true);
+      L(true);
+    });
+  }, [aid]);
+  const matches = catalog(aircraft, setup, parts);
+  const visible = rows.filter(
+    (p) =>
+      !p.plan_code ||
+      matches.some(
+        (t) =>
+          t.code === p.plan_code &&
+          t.interval_hours == p.interval_hours &&
+          t.item_name === p.item_name,
+      ) ||
+      p.review_status !== "candidate",
+  );
+  const chosen = visible.filter(
+    (p) => p.review_status === "candidate" && reviews[p.id]?.selected,
+  );
+  const pending = visible.filter((p) => p.review_status === "candidate");
+  const groups = new Map();
+  for (const p of pending) {
+    const key =
+      p.category === "ad"
+        ? "Airworthiness directives"
+        : p.component_id
+          ? "Installed equipment"
+          : p.plan_code
+            ? "Periodic inspections"
+            : "Custom services";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(p);
+  }
+  const linked = rows.find((p) => detail && p.event_id === detail);
+  const event = events.find((e) => e.id === detail);
+
+  function choice(name, value, options, change) {
+    return (
+      <label key={name}>
+        {name}
+        <select
+          className="input"
+          value={value || ""}
+          onChange={(e) => change(e.target.value)}
+        >
+          <option value="">Choose…</option>
+          {Object.entries(options).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+  async function build() {
+    if (!aircraft.make || !aircraft.model || !aircraft.serial_number)
+      throw Error("Add make, model and serial in Aircraft Management first.");
+    if (!setup.jurisdiction || !setup.program)
+      throw Error("Select jurisdiction and inspection program.");
+    if (draft.make || draft.model) throw Error("Save your component first.");
+    if (setup.program === "annual" && /441|conquest ii/i.test(aircraft.model))
+      throw Error("Review selected inspection program for this aircraft.");
+    await read(
+      db
+        .from("aircraft")
+        .update({ maintenance_setup: setup })
+        .eq("id", aid)
+        .select("id")
+        .single(),
+    );
+    const add = matches
+      .filter((t) => !rows.some((p) => p.plan_code === t.code))
+      .map(({ code, ...t }) => ({
+        ...base,
+        ...t,
+        plan_code: code,
+        interval_type: t.interval_hours
+          ? t.interval_months
+            ? "both"
+            : "hours"
+          : "months",
+      }));
+    if (add.length) await read(db.from("maintenance_proposals").insert(add));
+    await refresh();
+    A(true);
+    O(false);
+    M(add.length + " newly added. Unanswered questions may omit inspections.");
+  }
+  async function save(list, action) {
+    const items = list.map((p) => ({ id: p.id, ...reviews[p.id], action }));
+    await read(db.rpc("apply_plan_batch", { aid, items }));
+    await refresh();
+    I(null);
+    onApproved?.();
+    M("Saved. Check Missing data for incomplete history.");
+  }
+  function card(p) {
+    const ev = events.find((e) => e.id === p.event_id);
+    const r = reviews[p.id] || {};
+    const edit = p.review_status === "approved";
+    const change = (key, v) =>
+      V({
+        ...reviews,
+        [p.id]: {
+          date: ev?.last_completed_date || "",
+          tach: ev?.last_completed_tach ?? "",
+          ...r,
+          [key]: v,
+        },
+      });
+    return (
+      <div className="card" key={p.id}>
+        <label>
+          {p.review_status === "candidate" && (
+            <input
+              type="checkbox"
+              checked={!!r.selected}
+              onChange={(e) => change("selected", e.target.checked)}
+            />
+          )}{" "}
+          <strong>{p.item_name}</strong> · {p.review_status}
+        </label>
+        <p>
+          {p.category === "ad"
+            ? "AD · review separately"
+            : p.requirement_kind === "manufacturer"
+              ? "Manufacturer guidance"
+              : p.requirement_kind === "regulatory"
+                ? "Required if applicable"
+                : "Custom source"}{" "}
+          ·{" "}
+          {[
+            p.interval_hours && p.interval_hours + " h",
+            p.interval_months && p.interval_months + " months",
+          ]
+            .filter(Boolean)
+            .join(" or ")}
+        </p>
+        <details>
+          <summary>View details</summary>
+          {p.applicability_text}{" "}
+          {/^https?:\/\//i.test(p.source_url) && (
+            <a
+              style={{ color: "#7dd3fc" }}
+              href={p.source_url}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {p.source_title}
+            </a>
+          )}{" "}
+          {p.review_reason}
+        </details>
+        {ev && (
+          <p>
+            {ev.status} ·{" "}
+            {ev.history_status === "unknown" && "History needed · "}
+            {ev.due_date} {ev.due_tach != null && "Due tach " + ev.due_tach}
+          </p>
+        )}
+        {edit && ev?.status === "active" && (
+          <button
+            className="secondary-button"
+            onClick={() => change("selected", !r.selected)}
+          >
+            Edit history
+          </button>
+        )}
+        {r.selected && (
+          <>
+            <p>
+              Leave unknown history blank. Both limits apply when shown;
+              whichever comes first.
+            </p>
+            <div className="form-grid">
+              {p.interval_type !== "hours" && (
+                <label>
+                  Last completed date
+                  <input
+                    className="input"
+                    type="date"
+                    value={r.date || ""}
+                    onChange={(e) => change("date", e.target.value)}
+                  />
+                  Next:{" "}
+                  {due(
+                    r.date,
+                    p.interval_months,
+                    p.calendar_basis === "calendar_month",
+                  ) || "Unknown"}
+                </label>
+              )}
+              {p.interval_type !== "months" && (
+                <label>
+                  Last completed tach
+                  <input
+                    className="input"
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={r.tach ?? ""}
+                    onChange={(e) => change("tach", e.target.value)}
+                  />
+                  Next:{" "}
+                  {r.tach == null || r.tach === ""
+                    ? "Unknown"
+                    : Number(r.tach) + Number(p.interval_hours)}
+                </label>
+              )}
+            </div>
+            <label>
+              <input
+                type="checkbox"
+                checked={!!r.confirmed}
+                onChange={(e) => change("confirmed", e.target.checked)}
+              />{" "}
+              I verified source, serial applicability and any aircraft tach
+              basis.
+            </label>
+            {edit ? (
+              <button
+                className="secondary-button"
+                onClick={() => run(() => save([p], "history"))}
+              >
+                Update history
+              </button>
+            ) : (
+              <>
+                <input
+                  className="input"
+                  value={r.reason || ""}
+                  placeholder="Review notes (required for AD or exclusion)"
+                  onChange={(e) => change("reason", e.target.value)}
+                />
+                <button
+                  className="secondary-button"
+                  disabled={!r.reason?.trim()}
+                  onClick={() => run(() => save([p], "reject"))}
+                >
+                  Exclude with reason
+                </button>
+              </>
+            )}
+          </>
+        )}
+      </div>
+    );
+  }
+  if (!loaded)
+    return <p role="status">{msg || "Loading maintenance schedule…"}</p>;
+  return (
+    <fieldset
+      className="mp"
+      disabled={busy || !company?.id}
+      style={{ border: 0, minWidth: 0, padding: 0 }}
+    >
+      <style>{`.mp .mpbar{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.mp .secondary-button{width:auto;padding:8px 12px;margin:0}.mp [aria-pressed=true]{background:#245ac0}.mp .mpline{display:grid;grid-template-columns:2fr 1.5fr 1fr auto;gap:12px;align-items:center;padding:14px 0;border-top:1px solid #ffffff30;font-size:14px;overflow-wrap:anywhere}.mp small{display:block;color:#c4d2e6;margin:5px 0}.mp .card{margin:8px 0;padding:16px}.mp details{margin:14px 0}.mp summary{cursor:pointer}.mp input[type=checkbox]{width:auto;accent-color:#398bff}@media(max-width:720px){.mp .mpline{grid-template-columns:1fr 1fr}}`}</style>
+      <Schedule events={events} aircraft={aircraft} inspect={(e) => I(e.id)} />
+      {event && (
+        <div className="card">
+          <button className="secondary-button" onClick={() => I(null)}>
+            Close details
+          </button>
+          <p>
+            {event.item_name} · Last completed:{" "}
+            {event.last_completed_date || "—"}{" "}
+            {event.last_completed_tach != null
+              ? "Tach " + event.last_completed_tach
+              : ""}
+          </p>
+          {event.notes}
+          {linked && card(linked)}
+        </div>
+      )}
+      <p role="status">{msg}</p>
+      <div className="mpbar">
+        <button
+          className="secondary-button"
+          aria-expanded={open}
+          onClick={() => O(!open)}
+        >
+          {open ? "Hide setup" : "Configure aircraft & build checklist"}
+        </button>
+      </div>
+      {open && (
+        <>
+          <h3>Build my maintenance plan · {aircraft.tail_number}</h3>
+          <p>
+            {aircraft.make} {aircraft.model} · S/N{" "}
+            {aircraft.serial_number || "needed"}
+          </p>
+          <div className="form-grid">
+            {Object.entries({
+              jurisdiction: "Jurisdiction",
+              program: "Inspection program",
+              ifr: "IFR in controlled airspace?",
+              elt: "Required ELT?",
+              transponder: "ATC transponder used?",
+              for_hire:
+                "Covered passenger for hire or paid instruction with aircraft provided?",
+            }).map(([k, n]) =>
+              choice(
+                n,
+                setup[k],
+                k === "jurisdiction"
+                  ? { us: "United States", other: "Other" }
+                  : k === "program"
+                    ? {
+                        annual: "Eligible Part 91 annual",
+                        progressive: "Progressive",
+                        "91_409f": "91.409(f)",
+                        other: "Other / approved program",
+                      }
+                    : { yes: "Yes", no: "No", unknown: "Not sure" },
+                (v) => {
+                  S({ ...setup, [k]: v });
+                  A(false);
+                  V({});
+                },
+              ),
+            )}
+          </div>
+          {parts.map((c) => (
+            <p key={c.id}>
+              {c.position} {c.make} {c.model} · {c.serial_number} ·{" "}
+              {matches.some((t) => t.component_id === c.id)
+                ? "Service template available"
+                : "No component template"}{" "}
+              {continental(c) && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={!!setup["mag_" + c.id]}
+                    onChange={(e) => {
+                      S({ ...setup, ["mag_" + c.id]: e.target.checked });
+                      A(false);
+                      V({});
+                    }}
+                  />{" "}
+                  Conventional magnetos confirmed (no FADEC){" "}
+                </label>
+              )}{" "}
+              <button className="secondary-button" onClick={() => D(c)}>
+                Edit
+              </button>
+            </p>
+          ))}
+          <details open={!!draft.id}>
+            <summary>Add or edit installed equipment</summary>
+            <div className="form-grid">
+              {choice(
+                "Type",
+                draft.component_type,
+                {
+                  engine: "Engine",
+                  propeller: "Propeller",
+                  appliance: "Equipment / Avionics",
+                  stc: "STC",
+                },
+                (v) => D({ ...draft, component_type: v }),
+              )}
+              {["position", "make", "model", "serial_number"].map((k) => (
+                <input
+                  className="input"
+                  key={k}
+                  placeholder={k.replace("_", " ")}
+                  value={draft[k]}
+                  onChange={(e) => D({ ...draft, [k]: e.target.value })}
+                />
+              ))}
+              {draft.component_type === "engine" &&
+                choice(
+                  "Oil system",
+                  draft.oil_system,
+                  {
+                    filter: "Full-flow filter",
+                    screen: "Pressure screen",
+                    unknown: "Unknown",
+                  },
+                  (v) => D({ ...draft, oil_system: v }),
+                )}
+            </div>
+            <button
+              className="secondary-button"
+              disabled={!draft.make.trim() || !draft.model.trim()}
+              onClick={() =>
+                run(async () => {
+                  const t = db.from("aircraft_components");
+                  await read(
+                    draft.id
+                      ? t.update({ ...draft, ...base }).eq("id", draft.id)
+                      : t.insert({ ...draft, ...base }),
+                  );
+                  if (draft.id) S({ ...setup, ["mag_" + draft.id]: false });
+                  D(empty);
+                  A(false);
+                  await refresh();
+                })
+              }
+            >
+              Save component
+            </button>
+            <button onClick={() => D(empty)}>Cancel</button>
+          </details>
+          <p>
+            Selected FAA inspections, Lycoming oil services and Continental M-0
+            examples only. Check current manuals, modifications and existing
+            events for overlap. ADs and propeller tasks require manual review.
+            Equipment changes do not retire existing events.
+          </p>
+          <button className="primary-button" onClick={() => run(build)}>
+            Build suggested checklist
+          </button>
+        </>
+      )}
+      {ready && (
+        <details key={msg} open={!!msg && pending.length > 0}>
+          <summary>
+            Review checklist · {pending.length} pending · {chosen.length}{" "}
+            selected
+          </summary>
+          {!pending.length && <p>No pending suggestions.</p>}
+          {[...groups].map(([name, items]) => (
+            <section key={name}>
+              <h4>
+                {name} · {items.length}
+              </h4>
+              {items[0].category !== "ad" && (
+                <button
+                  className="secondary-button"
+                  onClick={() => {
+                    const selected = !items.every(
+                      (p) => reviews[p.id]?.selected,
+                    );
+                    const next = { ...reviews };
+                    for (const p of items)
+                      next[p.id] = {
+                        date: "",
+                        tach: "",
+                        ...next[p.id],
+                        selected,
+                      };
+                    V(next);
+                  }}
+                >
+                  {items.every((p) => reviews[p.id]?.selected)
+                    ? "Clear selection"
+                    : "Select all in group"}
+                </button>
+              )}
+              {items.map(card)}
+            </section>
+          ))}
+          {ready && (
+            <button
+              className="primary-button"
+              disabled={!chosen.length}
+              onClick={() => run(() => save(chosen, "save"))}
+            >
+              Save maintenance plan ({chosen.length})
+            </button>
+          )}
+        </details>
+      )}
+      <details>
+        <summary>Add a custom recurring service or AD</summary>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const form = e.currentTarget,
+              f = Object.fromEntries(new FormData(form));
+            run(async () => {
+              if (!f.interval_hours && !f.interval_months)
+                throw Error("Enter a verified interval.");
+              if (!/^https?:\/\//i.test(f.source_url))
+                throw Error("Enter a source URL.");
+              await read(
+                db
+                  .from("maintenance_proposals")
+                  .insert({
+                    ...base,
+                    ...f,
+                    component_id: f.component_id || null,
+                    item_type: f.category === "ad" ? "compliance" : "service",
+                    interval_hours: f.interval_hours || null,
+                    interval_months: f.interval_months || null,
+                    interval_type: f.interval_hours
+                      ? f.interval_months
+                        ? "both"
+                        : "hours"
+                      : "months",
+                  }),
+              );
+              form.reset();
+              await refresh();
+              M(
+                ready
+                  ? "Added for review."
+                  : "Build the checklist to review changes.",
+              );
+            });
+          }}
+        >
+          <select className="input" name="component_id">
+            <option value="">Airframe</option>
+            {parts.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.position} {c.model}
+              </option>
+            ))}
+          </select>
+          <select className="input" name="category">
+            <option value="maintenance">Service</option>
+            <option value="ad">AD candidate</option>
+          </select>
+          {[
+            "item_name",
+            "source_title",
+            "source_url",
+            "applicability_text",
+            "interval_hours",
+            "interval_months",
+          ].map((k) => (
+            <input
+              key={k}
+              className="input"
+              name={k}
+              placeholder={k.replace("_", " ")}
+              required={!k.startsWith("interval")}
+              type={k.startsWith("interval") ? "number" : "text"}
+              min="0.1"
+              step={k === "interval_months" ? "1" : "any"}
+            />
+          ))}
+          <select className="input" name="calendar_basis">
+            <option value="elapsed_month">Elapsed months</option>
+            <option value="calendar_month">End of calendar month</option>
+          </select>
+          <button className="secondary-button">Add candidate</button>
+        </form>
+      </details>
+      <details>
+        <summary>Exclusions and inactive records</summary>
+        {visible
+          .filter(
+            (p) =>
+              p.review_status !== "candidate" &&
+              !events.some((e) => e.id === p.event_id && e.status === "active"),
+          )
+          .map(card)}
+      </details>
+    </fieldset>
+  );
+}
+const norm = (s) =>
+  String(s || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+function continental(c) {
+  return (
+    c.component_type === "engine" &&
+    /^(continental(motors|aerospace(technologies)?)?|teledynecontinental(motors)?|tcm)$/.test(
+      norm(c.make),
+    ) &&
+    /^(io520cb|gtsio520[ln]|io550[bce]|io470[lmn])$/.test(norm(c.model))
+  );
+}
+function catalog(a, s, parts) {
+  const list = suggestions(a, s, parts);
+  for (const c of parts.filter(continental)) {
+    if (!s["mag_" + c.id]) continue;
+    const suffix = [
+      c.position,
+      c.model,
+      c.serial_number || String(c.id).slice(0, 6),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    function add(key, title, h, m) {
+      list.push({
+        code: "m0:" + key + ":" + c.id + ":" + norm(suffix),
+        component_id: c.id,
+        item_name: title + " — " + suffix,
+        category: "maintenance",
+        item_type: key.startsWith("oil") ? "service" : "inspection",
+        calendar_basis: "elapsed_month",
+        requirement_kind: "manufacturer",
+        interval_hours: h,
+        interval_months: m,
+        source_title:
+          "Continental M-0 · §3-2 and Table 6-2 · Change 1 (archived copy)",
+        source_url:
+          "https://www.csobeech.com/files/TCM_MaintenanceManual_2023.pdf#search=Table%206-2",
+        applicability_text:
+          "Routine conventional magneto engines only. Verify current engine, accessory and STC instructions, serial applicability, time basis and earlier triggers. Annual items use a 12-month planning reminder. Check overlap with other service visits.",
+      });
+    }
+    if (c.oil_system === "filter")
+      add("oil-filter", "Oil & filter service", 50, 4);
+    if (c.oil_system === "screen")
+      add("oil-screen", "Oil & screen service", 25, 4);
+    add("50", "50-hour engine service", 50, 4);
+    add("100", "100-hour engine service", 100, 12);
+    add("500", "500-hour engine service", 500, null);
+    add("injectors", "Fuel injector nozzle cleaning", 300, 12);
+    add("mag", "Magneto inspection (shared history only)", 500, 48);
+  }
+  return list;
+}
+const day = (d) => Date.parse(d + "T00:00:00Z") / 86400000;
+function status(e, tach, today) {
+  const days = e.due_date ? day(e.due_date) - day(today) : null;
+  const hrs =
+    e.due_tach != null && tach != null && tach !== ""
+      ? Number(e.due_tach) - Number(tach)
+      : null;
+  const missing =
+    (e.interval_type !== "hours" && days == null) ||
+    (e.interval_type !== "months" && hrs == null);
+  const level =
+    days < 0 || hrs < 0
+      ? 0
+      : days === 0 || hrs === 0
+        ? 1
+        : missing
+          ? 2
+          : (days != null && days <= 30) ||
+              (hrs != null &&
+                hrs <=
+                  (Number(e.interval_hours) * (e.warning_percent ?? 5)) / 100)
+            ? 3
+            : 4;
+  const left = [
+    days != null &&
+      (days === 0
+        ? "Today"
+        : Math.abs(days) + " days " + (days < 0 ? "late" : "left")),
+    hrs != null &&
+      Math.abs(hrs).toFixed(1) + " h " + (hrs < 0 ? "past" : "left"),
+  ].filter(Boolean);
+  return { level, missing, left: left.join(" · "), days, hrs };
+}
+function Schedule({ events, aircraft, inspect }) {
+  const [filter, F] = useState("All");
+  const now = new Date();
+  const today = new Date(now.getTime() - now.getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 10);
+  const items = events
+    .filter((e) => e.status === "active")
+    .map((e) => ({ ...e, ...status(e, aircraft.current_tach, today) }))
+    .sort(
+      (a, b) =>
+        a.level - b.level ||
+        (a.days ?? Infinity) - (b.days ?? Infinity) ||
+        (a.hrs ?? Infinity) - (b.hrs ?? Infinity),
+    );
+  const labels = [
+    "Overdue",
+    "Due now",
+    "History / meter needed",
+    "Due soon",
+    "Scheduled",
+  ];
+  const palette = ["#ff9393", "#ffbd77", "#efc680", "#fadc82", "#64e1be"];
+  const groups = {
+    All: items,
+    "Needs attention": items.filter((e) => e.level < 4),
+    "Missing data": items.filter((e) => e.missing),
+  };
+  return (
+    <section>
+      <h3>Maintenance schedule · {aircraft.tail_number}</h3>
+      <div className="mpbar">
+        {Object.entries(groups).map(([k, v]) => (
+          <button
+            type="button"
+            className="secondary-button"
+            key={k}
+            aria-pressed={filter === k}
+            onClick={() => F(k)}
+          >
+            {k} · {v.length}
+          </button>
+        ))}
+      </div>
+      {!items.length ? (
+        <p>No active items. Start with aircraft configuration below.</p>
+      ) : !groups[filter].length ? (
+        <p>No items in this view.</p>
+      ) : (
+        groups[filter].map((e) => (
+          <div className="mpline" key={e.id}>
+            <div>
+              <b>{e.item_name}</b>
+              <small>
+                {e.component?.replaceAll("_", " ")} ·{" "}
+                {e.interval_hours ? e.interval_hours + " h" : ""}
+                {e.interval_type === "both" ? " or " : ""}
+                {e.interval_months ? e.interval_months + " mo" : ""}
+              </small>
+            </div>
+            <div>
+              {e.due_date || ""}{" "}
+              {e.due_tach != null ? "Tach " + e.due_tach : ""}
+              <small>
+                {e.left}
+                {e.missing ? " · Incomplete limits" : ""}
+              </small>
+            </div>
+            <b style={{ color: palette[e.level] }}>{labels[e.level]}</b>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={() => inspect(e)}
+            >
+              Details
+            </button>
+          </div>
+        ))
+      )}
+      <small>
+        Due soon: within 30 days or the configured hour warning. Either limit
+        can trigger an alert.
+      </small>
+    </section>
+  );
 }
