@@ -1315,7 +1315,7 @@ onClick={() => {
       Airframe, engine, propeller, inspection, discrepancy, and compliance tracking.
     </p>
 
-    {canManageMaintenance() && <MaintenanceOnboarding key={selectedAircraft.id} aircraft={selectedAircraft} company={company} onApproved={() => loadMaintenanceEvents(selectedAircraft.id)} />}
+<style>{`.maintenance-summary-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px;margin:18px 0}.maintenance-summary-grid .summary-tile{background:#172944;border:1px solid #ffffff20;border-radius:12px;padding:12px 9px}.maintenance-summary-grid .metric-label{font-size:12px;color:#bfd2ec;min-height:32px}.maintenance-summary-grid .metric-value{font-size:21px;font-weight:700}`}</style>
 <div className="maintenance-summary-grid">
   <div className="summary-tile">
     <div className="metric-label">Current Tach</div>
@@ -1351,6 +1351,7 @@ onClick={() => {
     </div>
   </div>
 </div>
+    {canManageMaintenance() && <MaintenanceOnboarding key={selectedAircraft.id} aircraft={selectedAircraft} company={company} onApproved={() => loadMaintenanceEvents(selectedAircraft.id)} />}
   </section>
 )} 
               
