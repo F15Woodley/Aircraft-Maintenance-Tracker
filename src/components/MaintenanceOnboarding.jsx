@@ -62,19 +62,21 @@ function Plan({ aircraft, company, onApproved }) {
       B(false);
     }
   }
+  const [saved, storeSetup] = useState({});
   useEffect(() => {
     run(async () => {
       const a = await read(
         db.from("aircraft").select("maintenance_setup").eq("id", aid).single(),
       );
       S(a.maintenance_setup || {});
+      storeSetup(a.maintenance_setup || {});
       const ev = await refresh();
       O(!ev.some((e) => e.status === "active"));
       A(true);
       L(true);
     });
   }, [aid]);
-  const matches = catalog(aircraft, setup, parts);
+  const matches = catalog(aircraft, setup, parts, rows);
   const visible = rows.filter(
     (p) =>
       !p.plan_code ||
@@ -82,9 +84,21 @@ function Plan({ aircraft, company, onApproved }) {
         (t) =>
           t.code === p.plan_code &&
           t.interval_hours == p.interval_hours &&
-          t.item_name === p.item_name,
+          clean({...t,plan_code:t.code},parts) === clean(p,parts),
       ) ||
       p.review_status !== "candidate",
+  );
+  const legacy = rows.filter(
+    (p) =>
+      p.review_status === "candidate" && p.plan_code?.startsWith("m0:mag:"),
+  );
+  const waiting = legacy.filter((p) =>
+    matches.some(
+      (t) =>
+        t.component_id === p.component_id &&
+        t.code.startsWith("m0:mag-") &&
+        !rows.some((q) => q.plan_code === t.code),
+    ),
   );
   const chosen = visible.filter(
     (p) => p.review_status === "candidate" && reviews[p.id]?.selected,
@@ -92,11 +106,14 @@ function Plan({ aircraft, company, onApproved }) {
   const pending = visible.filter((p) => p.review_status === "candidate");
   const groups = new Map();
   for (const p of pending) {
+    const part = parts.find((c) => c.id === p.component_id);
     const key =
       p.category === "ad"
         ? "Airworthiness directives"
         : p.component_id
-          ? "Installed equipment"
+          ? part?.component_type === "engine"
+            ? cap(part.position || "Unassigned") + " Engine · " + part.model
+            : "Installed equipment"
           : p.plan_code
             ? "Periodic inspections"
             : "Custom services";
@@ -141,11 +158,13 @@ function Plan({ aircraft, company, onApproved }) {
         .select("id")
         .single(),
     );
+    storeSetup(setup);
     const add = matches
       .filter((t) => !rows.some((p) => p.plan_code === t.code))
       .map(({ code, ...t }) => ({
         ...base,
         ...t,
+        item_name:clean({...t,plan_code:code},parts),
         plan_code: code,
         interval_type: t.interval_hours
           ? t.interval_months
@@ -182,7 +201,7 @@ function Plan({ aircraft, company, onApproved }) {
         },
       });
     return (
-      <div className="card" key={p.id}>
+      <div className="mpentry" key={p.id}>
         <label>
           {p.review_status === "candidate" && (
             <input
@@ -191,24 +210,26 @@ function Plan({ aircraft, company, onApproved }) {
               onChange={(e) => change("selected", e.target.checked)}
             />
           )}{" "}
-          <strong>{p.item_name}</strong> · {p.review_status}
+          <strong>
+            {p.plan_code?.startsWith("m0:")
+              ? clean(p, parts).split(" — ")[0]
+              : p.item_name}
+          </strong>
+          {edit
+            ? " · Approved"
+            : p.review_status === "rejected"
+              ? " · Excluded"
+              : ""}
         </label>
-        <p>
-          {p.category === "ad"
-            ? "AD · review separately"
-            : p.requirement_kind === "manufacturer"
-              ? "Manufacturer guidance"
-              : p.requirement_kind === "regulatory"
-                ? "Required if applicable"
-                : "Custom source"}{" "}
-          ·{" "}
+        <span className="mpkind">
+          <Kind p={p} /> ·
           {[
             p.interval_hours && p.interval_hours + " h",
             p.interval_months && p.interval_months + " months",
           ]
             .filter(Boolean)
             .join(" or ")}
-        </p>
+        </span>
         <details>
           <summary>View details</summary>
           {p.applicability_text}{" "}
@@ -239,6 +260,73 @@ function Plan({ aircraft, company, onApproved }) {
             Edit history
           </button>
         )}
+        {edit &&
+          ev?.status === "active" &&
+          p.requirement_kind === "manufacturer" && (
+            <details>
+              <summary>Owner reminder · optional earlier interval</summary>
+              <form
+                key={JSON.stringify(saved.reminders?.[p.id])}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const f = new FormData(e.currentTarget);
+                  run(async () => {
+                    const h = Number(f.get("hours")),
+                      m = Number(f.get("months"));
+                    const reminders = { ...saved.reminders };
+                    if (h || m) reminders[p.id] = { h, m };
+                    else delete reminders[p.id];
+                    const next = { ...saved, reminders };
+                    await read(
+                      db
+                        .from("aircraft")
+                        .update({ maintenance_setup: next })
+                        .eq("id", aid)
+                        .eq("maintenance_setup", JSON.stringify(saved))
+                        .select("id")
+                        .single(),
+                    );
+                    storeSetup(next);
+                    S({ ...setup, reminders });
+                    M("Owner reminders updated.");
+                  });
+                }}
+              >
+                <p>
+                  Uses the same completion history. Leave both blank to remove.
+                  Original limits stay in effect.
+                </p>
+                {p.interval_hours != null && (
+                  <label>
+                    Hours
+                    <input
+                      className="input"
+                      name="hours"
+                      type="number"
+                      min="0.1"
+                      step="0.1"
+                      max={p.interval_hours}
+                      defaultValue={saved.reminders?.[p.id]?.h || ""}
+                    />
+                  </label>
+                )}
+                {p.interval_months != null && (
+                  <label>
+                    Months
+                    <input
+                      className="input"
+                      name="months"
+                      type="number"
+                      min="1"
+                      max={p.interval_months}
+                      defaultValue={saved.reminders?.[p.id]?.m || ""}
+                    />
+                  </label>
+                )}
+                <button className="secondary-button">Save reminder</button>
+              </form>
+            </details>
+          )}
         {r.selected && (
           <>
             <p>
@@ -327,15 +415,28 @@ function Plan({ aircraft, company, onApproved }) {
       disabled={busy || !company?.id}
       style={{ border: 0, minWidth: 0, padding: 0 }}
     >
-      <style>{`.mp .mpbar{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.mp .secondary-button{width:auto;padding:8px 12px;margin:0}.mp [aria-pressed=true]{background:#245ac0}.mp .mpline{display:grid;grid-template-columns:2fr 1.5fr 1fr auto;gap:12px;align-items:center;padding:14px 0;border-top:1px solid #ffffff30;font-size:14px;overflow-wrap:anywhere}.mp small{display:block;color:#c4d2e6;margin:5px 0}.mp .card{margin:8px 0;padding:16px}.mp details{margin:14px 0}.mp summary{cursor:pointer}.mp input[type=checkbox]{width:auto;accent-color:#398bff}@media(max-width:720px){.mp .mpline{grid-template-columns:1fr 1fr}}`}</style>
-      <Schedule events={events} aircraft={aircraft} inspect={(e) => I(e.id)} />
+      <style>{`.mp .mpgroup{background:#132543;border:1px solid #ffffff25;border-radius:12px;padding:12px}.mpgroup>summary{font-weight:bold;padding:4px}.mpgroup[open]>summary{margin-bottom:10px}.mp .mpentry{border-top:1px solid #ffffff22;padding:10px 0;font-size:14px;margin-top:6px}.mp .mpentry details{margin:4px 0;color:#b9cfea}.mpkind{float:right;font-size:13px}.mpentry details{clear:both}.mp .mpentry label{display:inline-block}.mp .mpentry .form-grid label{display:block}@media(max-width:800px){.mpkind{float:none;display:block;margin-top:4px}}.mp .mpbar{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.mp .secondary-button{width:auto;padding:8px 12px;margin:0}.mp [aria-pressed=true]{background:#245ac0}.mp .mpline{display:grid;grid-template-columns:2fr 1.5fr 1fr auto;gap:12px;align-items:center;padding:14px 0;border-top:1px solid #ffffff30;font-size:14px;overflow-wrap:anywhere}.mp small{display:block;color:#c4d2e6;margin:5px 0}.mp .card{margin:8px 0;padding:16px}.mp details{margin:14px 0}.mp summary{cursor:pointer}.mp input[type=checkbox]{width:auto;accent-color:#398bff}@media(max-width:720px){.mp .mpline{grid-template-columns:1fr 1fr}}`}</style>
+      {waiting.length > 0 && (
+        <p>
+          Shared magneto proposals paused. Open setup and build the checklist
+          once to review each magneto separately. No history will be copied.
+        </p>
+      )}
+      <Schedule
+        rows={rows}
+        parts={parts}
+        reminders={saved.reminders || {}}
+        events={events}
+        aircraft={aircraft}
+        inspect={(e) => I(e.id)}
+      />
       {event && (
         <div className="card">
           <button className="secondary-button" onClick={() => I(null)}>
             Close details
           </button>
           <p>
-            {event.item_name} · Last completed:{" "}
+            {clean(linked || event, parts)} · Last completed:{" "}
             {event.last_completed_date || "—"}{" "}
             {event.last_completed_tach != null
               ? "Tach " + event.last_completed_tach
@@ -494,10 +595,10 @@ function Plan({ aircraft, company, onApproved }) {
           </summary>
           {!pending.length && <p>No pending suggestions.</p>}
           {[...groups].map(([name, items]) => (
-            <section key={name}>
-              <h4>
+            <details className="mpgroup" key={name}>
+              <summary>
                 {name} · {items.length}
-              </h4>
+              </summary>
               {items[0].category !== "ad" && (
                 <button
                   className="secondary-button"
@@ -522,7 +623,7 @@ function Plan({ aircraft, company, onApproved }) {
                 </button>
               )}
               {items.map(card)}
-            </section>
+            </details>
           ))}
           {ready && (
             <button
@@ -548,21 +649,19 @@ function Plan({ aircraft, company, onApproved }) {
               if (!/^https?:\/\//i.test(f.source_url))
                 throw Error("Enter a source URL.");
               await read(
-                db
-                  .from("maintenance_proposals")
-                  .insert({
-                    ...base,
-                    ...f,
-                    component_id: f.component_id || null,
-                    item_type: f.category === "ad" ? "compliance" : "service",
-                    interval_hours: f.interval_hours || null,
-                    interval_months: f.interval_months || null,
-                    interval_type: f.interval_hours
-                      ? f.interval_months
-                        ? "both"
-                        : "hours"
-                      : "months",
-                  }),
+                db.from("maintenance_proposals").insert({
+                  ...base,
+                  ...f,
+                  component_id: f.component_id || null,
+                  item_type: f.category === "ad" ? "compliance" : "service",
+                  interval_hours: f.interval_hours || null,
+                  interval_months: f.interval_months || null,
+                  interval_type: f.interval_hours
+                    ? f.interval_months
+                      ? "both"
+                      : "hours"
+                    : "months",
+                }),
               );
               form.reset();
               await refresh();
@@ -638,7 +737,7 @@ function continental(c) {
     /^(io520cb|gtsio520[ln]|io550[bce]|io470[lmn])$/.test(norm(c.model))
   );
 }
-function catalog(a, s, parts) {
+function catalog(a, s, parts, rows = []) {
   const list = suggestions(a, s, parts);
   for (const c of parts.filter(continental)) {
     if (!s["mag_" + c.id]) continue;
@@ -676,7 +775,12 @@ function catalog(a, s, parts) {
     add("100", "100-hour engine service", 100, 12);
     add("500", "500-hour engine service", 500, null);
     add("injectors", "Fuel injector nozzle cleaning", 300, 12);
-    add("mag", "Magneto inspection (shared history only)", 500, 48);
+    const shared = rows.find(
+      (p) => p.component_id === c.id && p.plan_code?.startsWith("m0:mag:"),
+    );
+    if (shared && shared.review_status !== "candidate") continue;
+    for (const side of ["Left", "Right"])
+      add("mag-" + side.toLowerCase(), side + " magneto inspection", 500, 48);
   }
   return list;
 }
@@ -713,7 +817,14 @@ function status(e, tach, today) {
   ].filter(Boolean);
   return { level, missing, left: left.join(" · "), days, hrs };
 }
-function Schedule({ events, aircraft, inspect }) {
+function Schedule({
+  rows = [],
+  parts = [],
+  reminders = {},
+  events,
+  aircraft,
+  inspect,
+}) {
   const [filter, F] = useState("All");
   const now = new Date();
   const today = new Date(now.getTime() - now.getTimezoneOffset() * 60000)
@@ -721,7 +832,21 @@ function Schedule({ events, aircraft, inspect }) {
     .slice(0, 10);
   const items = events
     .filter((e) => e.status === "active")
-    .map((e) => ({ ...e, ...status(e, aircraft.current_tach, today) }))
+    .map((e) => {
+      const proposal = rows.find((p) => p.event_id === e.id);
+      const owner = ownerDue(
+        e,
+        reminders[proposal?.id],
+        aircraft.current_tach,
+        today,
+      );
+      return {
+        ...e,
+        proposal,
+        owner,
+        ...status(e, aircraft.current_tach, today),
+      };
+    })
     .sort(
       (a, b) =>
         a.level - b.level ||
@@ -738,8 +863,8 @@ function Schedule({ events, aircraft, inspect }) {
   const palette = ["#ff9393", "#ffbd77", "#efc680", "#fadc82", "#64e1be"];
   const groups = {
     All: items,
-    "Needs attention": items.filter((e) => e.level < 4),
-    "Missing data": items.filter((e) => e.missing),
+    "Needs attention": items.filter((e) => e.level < 4 || e.owner?.level < 4),
+    "Missing data": items.filter((e) => e.missing || e.owner?.missing),
   };
   return (
     <section>
@@ -765,7 +890,19 @@ function Schedule({ events, aircraft, inspect }) {
         groups[filter].map((e) => (
           <div className="mpline" key={e.id}>
             <div>
-              <b>{e.item_name}</b>
+              <b>{clean(e.proposal || e, parts)}</b>
+              {e.proposal && (
+                <small>
+                  <Kind p={e.proposal} />
+                </small>
+              )}
+              {e.owner && (
+                <small>
+                  Owner reminder · {e.owner.due_date}{" "}
+                  {e.owner.due_tach != null ? "Tach " + e.owner.due_tach : ""} ·{" "}
+                  {e.owner.label}
+                </small>
+              )}
               <small>
                 {e.component?.replaceAll("_", " ")} ·{" "}
                 {e.interval_hours ? e.interval_hours + " h" : ""}
@@ -798,4 +935,56 @@ function Schedule({ events, aircraft, inspect }) {
       </small>
     </section>
   );
+}
+
+function cap(x) {
+  return x.charAt(0).toUpperCase() + x.slice(1);
+}
+function clean(p, parts) {
+  const c = parts.find((c) => c.id === p.component_id);
+  if (!c || c.serial_number || !p.plan_code?.startsWith("m0:"))
+    return p.item_name;
+  const end = " · " + String(c.id).slice(0, 6);
+  return p.item_name.endsWith(end)
+    ? p.item_name.slice(0, -end.length)
+    : p.item_name;
+}
+function Kind({ p }) {
+  const [label, color] =
+    p.category === "ad"
+      ? ["AD · verify applicability", "#ffaaaa"]
+      : p.requirement_kind === "manufacturer"
+        ? ["Recommended", "#90caff"]
+        : p.requirement_kind === "regulatory"
+          ? ["Required if applicable", "#ffaaaa"]
+          : ["Custom", "#75ebc0"];
+  return <span style={{ color }}>{label}</span>;
+}
+
+function ownerDue(e, r, tach, today) {
+  if (!r || !(r.h || r.m)) return null;
+  const o = {
+    interval_type: r.h && r.m ? "both" : r.h ? "hours" : "months",
+    interval_hours: r.h,
+    due_date: r.m ? due(e.last_completed_date, r.m, false) || null : null,
+    due_tach:
+      r.h && e.last_completed_tach != null
+        ? Number((Number(e.last_completed_tach) + r.h).toFixed(2))
+        : null,
+  };
+  const st = status(o, tach, today);
+  return {
+    ...o,
+    ...st,
+    label: [
+      r.h ? r.h + " h" : "",
+      r.m ? r.m + " mo" : "",
+      ["Past reminder", "Today / now", "Missing data", "Soon", "Scheduled"][
+        st.level
+      ],
+      st.left,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  };
 }
