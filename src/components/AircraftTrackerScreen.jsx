@@ -1,6 +1,6 @@
+import MaintenanceOnboarding from "./MaintenanceOnboarding";
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "../supabaseClient";
-import MaintenanceOnboarding from "./MaintenanceOnboarding";
 import "../App.css";
 
 export default function AircraftTrackerScreen() {
@@ -675,7 +675,7 @@ async function closeMaintenanceEvent(id) {
 
     if (item.due_date) {
       const today = new Date();
-      const dueDate = new Date(item.due_date);
+      const dueDate = new Date(item.due_date + "T00:00:00");
       today.setHours(0, 0, 0, 0);
       dueDate.setHours(0, 0, 0, 0);
 
@@ -714,6 +714,7 @@ async function closeMaintenanceEvent(id) {
       }
     }
 
+    if (item.history_status === "unknown") return {color:"yellow", label:"History needed", reason:item.item_name + ": incomplete service history"};
     return {
       color: "green",
       label: "Good",
@@ -1314,31 +1315,7 @@ onClick={() => {
       Airframe, engine, propeller, inspection, discrepancy, and compliance tracking.
     </p>
 
-    {canManageMaintenance() && <MaintenanceOnboarding
-      aircraft={selectedAircraft}
-      company={company}
-      onApproved={() => loadMaintenanceEvents(selectedAircraft.id)}
-    />}
-
-    <div className="collapsible-form">
-      <h3>AD &amp; Maintenance Research</h3>
-      <p className="section-text">
-        {selectedAircraft.make} {selectedAircraft.model} — airframe serial
-        {selectedAircraft.serial_number ? ` ${selectedAircraft.serial_number}` : " not entered"}.
-        Search FAA records for the airframe and each installed engine, propeller,
-        and appliance. Compare model and serial-number applicability before adding
-        a recurring requirement to the schedule.
-      </p>
-      <a className="secondary-button" href="https://drs.faa.gov/" target="_blank" rel="noopener noreferrer">
-        Open FAA AD Search ↗
-      </a>
-      <p className="section-text">
-        Oil changes, overhaul recommendations, ICA/STC tasks, and inspection
-        intervals require the current manuals and actual installed configuration.
-        Candidate findings are not an airworthiness or AD-compliance determination.
-      </p>
-    </div>
-
+    {canManageMaintenance() && <MaintenanceOnboarding key={selectedAircraft.id} aircraft={selectedAircraft} company={company} onApproved={() => loadMaintenanceEvents(selectedAircraft.id)} />}
 <div className="maintenance-summary-grid">
   <div className="summary-tile">
     <div className="metric-label">Current Tach</div>
