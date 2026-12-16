@@ -5,6 +5,7 @@ import "../App.css";
 
 export default function AircraftTrackerScreen() {
   const [aircraft, setAircraft] = useState([]);
+  const [consoleRows,setConsoleRows]=useState(null);
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
   const [authEmail, setAuthEmail] = useState("");
@@ -153,6 +154,14 @@ export default function AircraftTrackerScreen() {
         .maybeSingle();
     let result = await profileQuery();
     if (!result.error && !result.data) {
+      const operator = await supabase.rpc("platform_console");
+      if (Array.isArray(operator.data)) {
+        if ((await supabase.auth.getSession()).data.session?.user.id !== uid) return;
+        setAuthPassword("");
+        setConsoleRows(operator.data);
+        setSession(current);
+        return;
+      }
       const activation = await supabase.rpc("activate_tracker");
       if (!activation.error) result = await profileQuery();
     }
@@ -1023,6 +1032,7 @@ export default function AircraftTrackerScreen() {
     loadDiscrepancies(selectedAircraft.id);
   }
 
+  if (consoleRows) return <Platform rows={consoleRows} update={setConsoleRows} exit={signOut}/>;
   if (!session) {
     return (
       <div className="app-shell">
@@ -2969,4 +2979,55 @@ function AdminPanel({ company }) {
       </section>
     </fieldset>
   );
+}
+
+function Platform({rows,update,exit}){
+ const [q,search]=useState(""),[stage,filter]=useState(""),[draft,set]=useState(null),[note,msg]=useState(""),[busy,lock]=useState(false)
+ const today=new Date().toISOString().slice(0,10)
+ const expired=r=>r.ends && r.ends<today
+ const active=rows.filter(r=>r.stage==="Active"&&!expired(r))
+ const usd=n=>Number(n).toLocaleString("en-US",{style:"currency",currency:"USD"})
+ const stages=["Internal","Trial","Active","Suspended"]
+ async function sync(edit=null){
+ lock(true);msg("")
+ try{
+ const {data,error}=await supabase.rpc("platform_console",{edit})
+ if(error){msg(error.message);return}
+ if(!Array.isArray(data)){await exit();return}
+ update(data);set(null);msg(edit?"Subscription saved.":"Updated.")
+ }catch{msg("Connection failed. Refresh before retrying.")}finally{lock(false)}
+ }
+ const shown=rows.filter(r=>r.name.toLowerCase().includes(q.toLowerCase())&&(!stage||stage===(r.stage||"Unclassified")))
+ return <div className="app-shell"><main className="pa">
+ <style>{`
+ .pa{max-width:1140px;margin:auto;color:#edf5ff;background:#091527;padding:clamp(15px,3vw,40px);border-radius:22px;text-align:left}
+ .pa header,.pa article,.pa section{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:16px 0}
+ .pa header,.pa article{justify-content:space-between}
+ .pa article,.pa form,.pa section div{padding:17px;border:1px solid #304760;border-radius:15px;background:#10213b}
+ .pa section div,.pa label{flex:1 1 138px}
+ .pa strong{display:block;font-size:24px;margin-top:8px}
+ .pa small,.pa label{display:block;color:#bed0e6;font-size:14px}
+ .pa button,.pa input,.pa select{border:1px solid #405979;color:white;background:#102844;padding:12px;border-radius:10px;width:auto;max-width:100%;font-size:15px;box-sizing:border-box}
+ .pa button{cursor:pointer;font-weight:600}.pa button:hover,.pa button[type=submit]{background:#2365d9}
+ .pa input{flex:1}.pa label>*{display:block;width:100%;margin-top:6px}
+ .pa h1{font-size:29px;margin:6px 0}.pa article b{flex:1 1 190px;overflow-wrap:anywhere}
+ `}</style>
+ <header><div><small style={{color:"#51d7df",letterSpacing:3}}>PLATFORM ADMIN</small><h1>Customer overview</h1></div>
+ <button disabled={busy||!!draft} onClick={()=>sync()}>Refresh</button><button onClick={exit}>Sign out</button></header>
+ <section>{[["Workspaces",rows.length],["Aircraft",rows.reduce((n,r)=>n+r.aircraft,0)],["Active plans",active.length],["Current trials",rows.filter(r=>r.stage==="Trial"&&!expired(r)).length],["Monthly recurring",usd(active.reduce((n,r)=>n+Number(r.monthly),0))]].map(([k,v])=><div key={k}><small>{k}</small><strong>{v}</strong></div>)}</section>
+ <small>Monthly recurring revenue uses unexpired active plans in USD. Internal accounts are excluded. Dates use UTC.</small>
+ <p role="status">{note}</p>
+ {draft?<form onSubmit={e=>{e.preventDefault();sync(draft)}}><h2>{draft.name}</h2>
+ <section>{[["category","Account",["Fleet","Individual"]],["stage","Plan status",stages],["monthly","Monthly USD"],["ends","End date"]].map(([k,label,opts])=>{
+ const props={value:draft[k]??"",onChange:e=>set({...draft,[k]:e.target.value}),required:k!=="ends"||draft.stage==="Trial",disabled:busy}
+ return <label key={k}>{label}{opts?<select {...props}><option value="">Choose…</option>{opts.map(x=><option key={x}>{x}</option>)}</select>:k==="monthly"?<input type="number" min="0" step=".01" {...props}/>:<input type="date" {...props}/>}</label>})}</section>
+ <p>These settings track subscriptions only. They do not charge customers or change access.</p>
+ <button type="submit" disabled={busy}>Save subscription</button> <button type="button" disabled={busy} onClick={()=>set(null)}>Cancel</button></form>:<>
+ <section><input aria-label="Search customers" placeholder="Search workspaces" value={q} onChange={e=>search(e.target.value)}/><select aria-label="Filter plans" value={stage} onChange={e=>filter(e.target.value)}><option value="">All plans</option>{[...stages,"Unclassified"].map(x=><option key={x}>{x}</option>)}</select></section>
+ {shown.map(r=><article key={r.id}><b>{r.name}<small>{r.category||"Unclassified"} · {r.aircraft} aircraft · {r.members} member(s)</small></b>
+ <span style={{color:expired(r)?"#ffc27a":"#66ddcd"}}>{r.stage||"Unclassified"}<small>{expired(r)?"Expired ":r.ends?"Ends ":""}{r.ends}</small></span>
+ <span>{r.monthly==null?"—":usd(r.monthly)+" / mo"}</span>
+ <button disabled={busy} onClick={()=>{msg("");set(r)}}>Edit plan</button></article>)}
+ {!shown.length&&<p>No matching customers.</p>}</>}
+ </main></div>
 }
