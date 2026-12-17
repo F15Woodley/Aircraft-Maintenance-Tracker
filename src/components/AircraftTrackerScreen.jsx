@@ -3,7 +3,27 @@ import { useEffect, useMemo, useState } from "react";
 import { supabase } from "../supabaseClient";
 import "../App.css";
 
-export default function AircraftTrackerScreen() {
+const callback = new URLSearchParams(location.hash.slice(1))
+const recovery = callback.get("type")==="recovery" || new URLSearchParams(location.search).has("reset")
+const failedLink = callback.has("error") || new URLSearchParams(location.search).has("error")
+export default function AircraftTrackerScreen(){
+  if(recovery || failedLink) return <Recovery/>
+  return <Tracker/>
+}
+function Tracker() {
+  const [repeat,confirmPassword]=useState("")
+  const [help,setHelp]=useState(false)
+  const [visible,show]=useState(false)
+  async function requestMail(resend=false){
+    const email=authEmail.trim().toLowerCase()
+    if(!/^[^@ ]+@[^@ ]+[.][^@ ]+$/.test(email)) return N("Enter your account email first.")
+    B(true);N("")
+    try {
+      const {error}=resend ? await supabase.auth.resend({type:"signup",email})
+        : await supabase.auth.resetPasswordForEmail(email,{redirectTo:location.origin+"/?reset=1"})
+      N(error?.status===429?"Too many requests. Wait a few minutes and try again.":error?"Unable to request email. Try again shortly.":resend?"If confirmation is pending, check your inbox and spam folder.":"If eligible, check your inbox and spam folder. Use only the newest reset link.")
+    }catch{N("Connection failed. Please retry.")}finally{B(false)}
+  }
   const [aircraft, setAircraft] = useState([]);
   const [consoleRows,setConsoleRows]=useState(null);
   const [session, setSession] = useState(null);
@@ -162,6 +182,10 @@ export default function AircraftTrackerScreen() {
         setSession(current);
         return;
       }
+      if(operator.error){
+        N("Signed in, but the access check failed. Refresh and try again. Code: "+(operator.error.code||"connection"))
+        return
+      }
       const activation = await supabase.rpc("activate_tracker");
       if (!activation.error) result = await profileQuery();
     }
@@ -192,6 +216,7 @@ export default function AircraftTrackerScreen() {
         email: authEmail.trim().toLowerCase(),
         password: authPassword,
       };
+      if (signup && repeat!==authPassword) return N("Passwords do not match.")
       if (signup) {
         const { data, error } = await supabase.auth.signUp({
           ...credentials,
@@ -205,12 +230,12 @@ export default function AircraftTrackerScreen() {
           );
           return;
         }
-        S(false);
+        S(false);show(false);confirmPassword("");
         N("If eligible, check your inbox to verify your email. Then sign in.");
       } else {
         const { error } = await supabase.auth.signInWithPassword(credentials);
         if (error)
-          N("Check your credentials and confirm your email before signing in.");
+          N("Sign-in failed. Check your email and password, or choose Forgot password.");
         else await loadSession();
       }
     } catch {
@@ -1041,11 +1066,11 @@ export default function AircraftTrackerScreen() {
             <section className="card">
               <div className="eyebrow">SECURE ACCESS</div>
               <h1 className="hero-title">Aircraft Maintenance Tracker</h1>
-              <form onSubmit={submitAccess}>
+              <form onSubmit={help?e=>{e.preventDefault();requestMail()}:submitAccess}>
                 <p className="section-text">
                   {signup
                     ? "Invitation required. Use the exact email address approved for your account."
-                    : "Sign in to your aircraft or company fleet."}
+                    : help ? "Enter your account email to receive a password reset link." : "Sign in to your account."}
                 </p>
                 {signup && (
                   <label>
@@ -1079,20 +1104,9 @@ export default function AircraftTrackerScreen() {
                       onChange={(e) => setAuthEmail(e.target.value)}
                     />
                   </label>
-                  <label>
-                    Password
-                    <input
-                      type="password"
-                      className="input"
-                      autoComplete={
-                        signup ? "new-password" : "current-password"
-                      }
-                      minLength={signup ? 12 : undefined}
-                      required
-                      value={authPassword}
-                      onChange={(e) => setAuthPassword(e.target.value)}
-                    />
-                  </label>
+                  {!help && <Secret title="Password" visible={visible} show={show} fresh={signup} value={authPassword} change={setAuthPassword}/>}
+                  {signup && <Secret title="Confirm password" visible={visible} show={show} fresh value={repeat} change={confirmPassword}/>}
+                  {signup && repeat && repeat!==authPassword && <small role="alert">Passwords do not match.</small>}
                 </div>
                 {signup && <small>Use at least 12 characters.</small>}
                 <p role="status">{notice}</p>
@@ -1100,7 +1114,7 @@ export default function AircraftTrackerScreen() {
                   <button disabled={busy} className="primary-button">
                     {busy
                       ? "Please wait…"
-                      : signup
+                      : help ? "Send reset link" : signup
                         ? "Create account"
                         : "Sign In"}
                   </button>
@@ -1109,13 +1123,17 @@ export default function AircraftTrackerScreen() {
                     disabled={busy}
                     className="secondary-button"
                     onClick={() => {
-                      S(!signup);
+                      if(help)setHelp(false);else S(!signup);show(false);confirmPassword("");
                       N("");
                       setAuthPassword("");
                     }}
                   >
-                    {signup ? "Back to sign in" : "Sign Up"}
+                    {signup||help ? "Back to sign in" : "Sign Up"}
                   </button>
+                  {!signup&&!help&&<>
+                    <button className="secondary-button" type="button" disabled={busy} onClick={()=>{setHelp(true);show(false);setAuthPassword("");N("")}}>Forgot password?</button>
+                    <button className="secondary-button" type="button" disabled={busy} onClick={()=>requestMail(true)}>Resend confirmation</button>
+                  </>}
                 </div>
               </form>
             </section>
@@ -3030,4 +3048,60 @@ function Platform({rows,update,exit}){
  <button disabled={busy} onClick={()=>{msg("");set(r)}}>Edit plan</button></article>)}
  {!shown.length&&<p>No matching customers.</p>}</>}
  </main></div>
+}
+
+function Secret({title,visible,show,fresh,value,change}){
+ return <div><label>{title}
+ <span style={{display:"flex",alignItems:"center",gap:6}}>
+ <input className="input" style={{minWidth:0,flex:1}} type={visible?"text":"password"} required minLength={fresh?12:undefined} autoComplete={fresh?"new-password":"current-password"} value={value} onChange={e=>change(e.target.value)}/>
+ <button type="button" className="secondary-button" aria-label={(visible?"Hide ":"Show ")+title} aria-pressed={visible} onClick={()=>show(!visible)}>
+ <svg aria-hidden="true" width="21" height="18" viewBox="0 0 24 20" stroke="currentColor" fill="none" strokeWidth="2"><path d="M2 10Q12 -5 22 10Q12 25 2 10Z"/><circle cx="12" cy="10" r="3"/>{visible&&<path d="M3 1L21 19"/>}</svg>
+ </button></span></label></div>
+}
+
+function Recovery(){
+ const [user,set]=useState(null),[pw,write]=useState(""),[repeat,confirm]=useState(""),[visible,show]=useState(false)
+ const [busy,lock]=useState(false),[note,msg]=useState("Checking your link…")
+ const invalid="This link is invalid or expired. Return to sign in and request a new email."
+ useEffect(()=>{
+   let live=true
+   async function check(){
+     try{
+       const {data:{session}}=await supabase.auth.getSession()
+       if(!live)return
+       if(failedLink||!session||callback.get("type")!=="recovery"||callback.get("access_token")!==session.access_token)return msg(invalid)
+       const {data,error}=await supabase.auth.getUser()
+       if(!live)return
+       if(error||data.user?.id!==session.user.id)return msg(invalid)
+       history.replaceState(null,"","/?reset=1")
+       callback.delete("access_token");callback.delete("refresh_token")
+       set(data.user);msg("")
+     }catch{if(live)msg(invalid)}
+   }
+   check()
+   return ()=>{live=false}
+ },[])
+ async function save(e){
+   e.preventDefault()
+   if(pw!==repeat)return msg("Passwords do not match.")
+   lock(true)
+   try{
+     const {data}=await supabase.auth.getUser()
+     if(data.user?.id!==user.id)return msg("Your session changed. Request a new link.")
+     const {error}=await supabase.auth.updateUser({password:pw})
+     if(error)return msg(error.code==="same_password"?"Choose a different password.":"Password not saved. Check password requirements or request a new link.")
+     set(null);write("");confirm("");show(false)
+     msg("Password changed. Sign in with your new password.")
+     await supabase.auth.signOut({scope:"local"})
+   }catch{msg("Connection interrupted. Try signing in before requesting another link.")}finally{lock(false)}
+ }
+ return <div className="app-shell"><main className="dashboard"><section className="card">
+ <div className="eyebrow">AIRCRAFT MAINTENANCE TRACKER</div><h1>{recovery?"Reset password":"Email link"}</h1>
+ {user&&<form onSubmit={save}><p>{user.email} · Use at least 12 characters.</p>
+ <Secret title="New password" visible={visible} show={show} fresh value={pw} change={write}/>
+ <Secret title="Confirm password" visible={visible} show={show} fresh value={repeat} change={confirm}/>
+ <button disabled={busy} className="primary-button">Save new password</button></form>}
+ <p role="status">{note}</p>
+ <button className="secondary-button" disabled={busy} onClick={async()=>{if(user)await supabase.auth.signOut({scope:"local"});location.replace("/")}}>Back to sign in</button>
+ </section></main></div>
 }
