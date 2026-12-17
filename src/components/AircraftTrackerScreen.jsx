@@ -3051,12 +3051,14 @@ function Platform({rows,update,exit}){
 }
 
 function Secret({title,visible,show,fresh,value,change}){
- return <div><label>{title}
- <span style={{display:"flex",alignItems:"center",gap:6}}>
- <input className="input" style={{minWidth:0,flex:1}} type={visible?"text":"password"} required minLength={fresh?12:undefined} autoComplete={fresh?"new-password":"current-password"} value={value} onChange={e=>change(e.target.value)}/>
- <button type="button" className="secondary-button" aria-label={(visible?"Hide ":"Show ")+title} aria-pressed={visible} onClick={()=>show(!visible)}>
+ const id="access-"+title.toLowerCase().replaceAll(" ","-")
+ return <div style={{minWidth:0}}>
+ <label htmlFor={id} style={{display:"block"}}>{title}</label>
+ <div style={{display:"grid",gridTemplateColumns:"minmax(0,1fr) 44px",gap:6,alignItems:"center"}}>
+ <input id={id} name={id} className="input" style={{minWidth:0,width:"100%",boxSizing:"border-box",height:56,margin:0}} type={visible?"text":"password"} required minLength={fresh?12:undefined} autoComplete={fresh?"new-password":"current-password"} value={value} onChange={e=>change(e.target.value)}/>
+ <button type="button" style={{width:44,minWidth:44,maxWidth:44,height:44,margin:0,padding:0,display:"grid",placeItems:"center",borderRadius:12,color:"white",background:"#192a44",border:"1px solid #405979",cursor:"pointer"}} aria-label={(visible?"Hide ":"Show ")+title} aria-pressed={visible} onClick={()=>show(!visible)}>
  <svg aria-hidden="true" width="21" height="18" viewBox="0 0 24 20" stroke="currentColor" fill="none" strokeWidth="2"><path d="M2 10Q12 -5 22 10Q12 25 2 10Z"/><circle cx="12" cy="10" r="3"/>{visible&&<path d="M3 1L21 19"/>}</svg>
- </button></span></label></div>
+ </button></div></div>
 }
 
 function Recovery(){
