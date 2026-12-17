@@ -213,7 +213,13 @@ function Tracker() {
     }
     if ((await supabase.auth.getSession()).data.session?.user.id !== uid)
       return;
-    setCompany(p.companies);
+    let category = null;
+    try {
+      const result = await supabase.rpc("my_workspace_type");
+      if (!result.error) category = result.data;
+    } catch { /* Use the existing dashboard if type lookup is unavailable. */ }
+    if ((await supabase.auth.getSession()).data.session?.user.id !== uid) return;
+    setCompany({...p.companies, workspaceType:category});
     setProfile(p);
     setSession(current);
     setAuthPassword("");
@@ -1070,6 +1076,7 @@ function Tracker() {
     loadDiscrepancies(selectedAircraft.id);
   }
 
+  const personal = company?.workspaceType === "Individual";
   if (consoleRows) return <Platform rows={consoleRows} update={setConsoleRows} exit={signOut}/>;
   if (!session) {
     return (
@@ -1168,7 +1175,7 @@ function Tracker() {
             {[
               "fleet",
               "maintenance",
-              ...(isAdmin() ? ["admin"] : []),
+              ...(!personal && isAdmin() ? ["admin"] : []),
               "logout",
             ].map((view) => (
               <button
@@ -1186,7 +1193,7 @@ function Tracker() {
               >
                 {
                   {
-                    fleet: "Fleet Ops",
+                    fleet: personal ? "My Aircraft" : "Fleet Ops",
                     maintenance: "Maintenance",
                     admin: "Admin",
                     logout: "Sign Out",
@@ -1198,11 +1205,32 @@ function Tracker() {
         </div>
 
         <main className="content">
-          {activeView === "admin" && isAdmin() ? (
+          {activeView === "admin" && !personal && isAdmin() ? (
             <AdminPanel company={company} />
           ) : !selectedAircraft || activeView === "maintenance-detail" ? (
             <>
               <section className="hero-grid">
+                {personal ? <>
+                  <div className="card">
+                    <div className="eyebrow">PERSONAL AIRCRAFT</div>
+                    <h1 className="hero-title">{activeView==="fleet" ? "My Aircraft" : "Maintenance"}</h1>
+                    <p className="hero-text">{aircraft.length
+                      ? "Open an aircraft to log flights and report discrepancies. Use Maintenance for inspections and service history."
+                      : "Start with your aircraft’s registration, make, model and current meter readings."}</p>
+                  </div>
+                  <div className="card" style={{textAlign:"center"}}>
+                    <div className="stat-number">{aircraft.length}</div>
+                    <div className="stat-label">Aircraft tracked</div>
+                    <div className="stat-divider"/>
+                    <button className="secondary-button" onClick={()=>{
+                      setSelectedAircraft(null);
+                      if (!aircraft.length) {
+                        setActiveView("fleet"); setShowAircraftForm(true);
+                        requestAnimationFrame(()=>document.querySelector("#owner-setup input")?.focus());
+                      } else setActiveView(activeView==="fleet"?"maintenance":"fleet");
+                    }}>{!aircraft.length?"Add your first aircraft":activeView==="fleet"?"View maintenance":"My Aircraft"}</button>
+                  </div>
+                </> : <>
                 <div className="card">
                   <div className="eyebrow">AI MENTOR FOR SAFER FLYING</div>
                   <h1 className="hero-title">Aircraft Maintenance Tracker</h1>
@@ -1220,17 +1248,18 @@ function Tracker() {
                   <div className="stat-number green">{aircraft.length}</div>
                   <div className="stat-label">Currently Active</div>
                 </div>
+                </>}
               </section>
 
               {activeView === "fleet" && (
                 <>
                   <section className="fleet-section">
-                    <h2 className="section-title">Fleet</h2>
+                    {(!personal || aircraft.length>0) && <><h2 className="section-title">{personal?"Aircraft overview":"Fleet"}</h2>
                     <p className="section-text">
                       Select an aircraft to open its operational dashboard.
-                    </p>
+                    </p></>}
 
-                    {aircraft.length === 0 ? (
+                    {aircraft.length === 0 ? personal ? null : (
                       <div className="card empty-state">
                         No aircraft added yet.
                       </div>
@@ -1296,9 +1325,9 @@ function Tracker() {
                   <section className="card">
                     <div className="section-header-row">
                       <div>
-                        <h2 className="section-title">Aircraft Management</h2>
+                        <h2 id="aircraft-management" className="section-title">{personal?"Aircraft setup":"Aircraft Management"}</h2>
                         <p className="section-text">
-                          Add aircraft only when onboarding a new fleet asset.
+                          {personal?"Add an aircraft here. Use Edit on an existing aircraft to update its details.":"Add aircraft only when onboarding a new fleet asset."}
                         </p>
                       </div>
 
@@ -1311,7 +1340,7 @@ function Tracker() {
                     </div>
 
                     {showAircraftForm && (
-                      <div className="collapsible-form">
+                      <div id="owner-setup" className="collapsible-form">
                         <div className="form-grid">
                           <input
                             className="input"
@@ -1488,11 +1517,10 @@ function Tracker() {
                       </div>
                     )}
 
-                    <div className="danger-zone">
+                    {(!personal || aircraft.length>0) && <div className="danger-zone">
                       <h3>Delete Aircraft</h3>
                       <p>
-                        Select an aircraft to permanently remove it from the
-                        fleet.
+                        Select an aircraft to permanently remove it from {personal?"your workspace":"the fleet"}.
                       </p>
 
                       <div className="form-grid">
@@ -1516,12 +1544,12 @@ function Tracker() {
                           Delete Aircraft
                         </button>
                       </div>
-                    </div>
+                    </div>}
                   </section>
                 </>
               )}
 
-              {activeView === "maintenance" && (
+              {activeView === "maintenance" && (!personal || aircraft.length>0) && (
                 <section className="card">
                   <h2 className="section-title">Maintenance Center</h2>
                   <p className="section-text">
