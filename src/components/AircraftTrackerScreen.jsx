@@ -2750,7 +2750,7 @@ function AdminPanel({ company }) {
         <div role="status">{busy ? "Loading…" : note}</div>
         {data && (
           <>
-            {!data.domain && data.owner && (
+            {!data.domain && data.canSet && (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -2786,7 +2786,7 @@ function AdminPanel({ company }) {
                 <button className="primary-button">Set work domain</button>
               </form>
             )}
-            {!data.domain && !data.owner && (
+            {!data.domain && !data.canSet && (
               <p>Fleet invitations are not enabled for this workspace.</p>
             )}
             {(data.domain || data.owner) && (
@@ -3007,12 +3007,15 @@ function Platform({rows,update,exit}){
  const usd=n=>Number(n).toLocaleString("en-US",{style:"currency",currency:"USD"})
  const stages=["Internal","Trial","Active","Suspended"]
  async function sync(edit=null){
+ if(edit?.stage==="Suspended"&&!edit.cmd&&!window.confirm("Block access to "+edit.name+" for all members?"))return
+ if(edit?.cmd==="cancel"&&!window.confirm("Cancel this invitation? The workspace and plan will remain."))return
  lock(true);msg("")
  try{
  const {data,error}=await supabase.rpc("platform_console",{edit})
  if(error){msg(error.message);return}
  if(!Array.isArray(data)){await exit();return}
- update(data);set(null);msg(edit?"Subscription saved.":"Updated.")
+ update(data);set(null);if(edit?.cmd==="create"){search(edit.name.trim());filter("")}
+ msg(edit?.cmd==="create"?"Workspace created. Copy the invitation below and send it to the administrator.":edit?"Saved.":"Updated.")
  }catch{msg("Connection failed. Refresh before retrying.")}finally{lock(false)}
  }
  const shown=rows.filter(r=>r.name.toLowerCase().includes(q.toLowerCase())&&(!stage||stage===(r.stage||"Unclassified")))
@@ -3034,18 +3037,28 @@ function Platform({rows,update,exit}){
  <button disabled={busy||!!draft} onClick={()=>sync()}>Refresh</button><button onClick={exit}>Sign out</button></header>
  <section>{[["Workspaces",rows.length],["Aircraft",rows.reduce((n,r)=>n+r.aircraft,0)],["Active plans",active.length],["Current trials",rows.filter(r=>r.stage==="Trial"&&!expired(r)).length],["Monthly recurring",usd(active.reduce((n,r)=>n+Number(r.monthly),0))]].map(([k,v])=><div key={k}><small>{k}</small><strong>{v}</strong></div>)}</section>
  <small>Monthly recurring revenue uses unexpired active plans in USD. Internal accounts are excluded. Dates use UTC.</small>
+ {!draft&&<section><button style={{background:"#2264d4"}} disabled={busy} onClick={()=>{msg("");set({cmd:"create",name:"",email:"",domain:"",category:"Fleet",stage:"Trial",monthly:"0",ends:new Date(Date.now()+13*86400000).toISOString().slice(0,10)})}}>+ New customer</button></section>}
  <p role="status">{note}</p>
- {draft?<form onSubmit={e=>{e.preventDefault();sync(draft)}}><h2>{draft.name}</h2>
- <section>{[["category","Account",["Fleet","Individual"]],["stage","Plan status",stages],["monthly","Monthly USD"],["ends","End date"]].map(([k,label,opts])=>{
- const props={value:draft[k]??"",onChange:e=>set({...draft,[k]:e.target.value}),required:k!=="ends"||draft.stage==="Trial",disabled:busy}
+ {draft?<form onSubmit={e=>{e.preventDefault();sync(draft)}}><h2>{draft.cmd?"New customer":draft.name}</h2>
+ {draft.cmd&&<section>{[["name","Workspace name"],["email","Administrator email"],...(draft.category==="Fleet"?[["domain","Work domain (company.com)"]]:[])].map(([k,l])=><label key={k}>{l}<input required type={k==="email"?"email":"text"} disabled={busy} value={draft[k]} onChange={e=>set({...draft,[k]:e.target.value})}/></label>)}</section>}
+ <section>{[["category","Account",["Fleet","Individual"]],["stage","Plan status",draft.cmd?["Trial","Active"]:["Trial","Active","Suspended"]],["monthly","Monthly USD"],["ends","End date"]].map(([k,label,opts])=>{
+ const props={value:draft[k]??"",onChange:e=>set({...draft,[k]:e.target.value}),required:k!=="ends"||draft.stage==="Trial",disabled:busy||(k==="category"&&!draft.cmd)}
  return <label key={k}>{label}{opts?<select {...props}><option value="">Choose…</option>{opts.map(x=><option key={x}>{x}</option>)}</select>:k==="monthly"?<input type="number" min="0" step=".01" {...props}/>:<input type="date" {...props}/>}</label>})}</section>
- <p>These settings track subscriptions only. They do not charge customers or change access.</p>
- <button type="submit" disabled={busy}>Save subscription</button> <button type="button" disabled={busy} onClick={()=>set(null)}>Cancel</button></form>:<>
+ <p>End dates include the full UTC day. Suspended and expired plans block workspace access. Active plans count toward revenue immediately, even before signup. No charges or emails are sent automatically.</p>
+ <button type="submit" disabled={busy}>{draft.cmd?"Create workspace & invitation":"Save subscription"}</button> <button type="button" disabled={busy} onClick={()=>set(null)}>Cancel</button></form>:<>
  <section><input aria-label="Search customers" placeholder="Search workspaces" value={q} onChange={e=>search(e.target.value)}/><select aria-label="Filter plans" value={stage} onChange={e=>filter(e.target.value)}><option value="">All plans</option>{[...stages,"Unclassified"].map(x=><option key={x}>{x}</option>)}</select></section>
  {shown.map(r=><article key={r.id}><b>{r.name}<small>{r.category||"Unclassified"} · {r.aircraft} aircraft · {r.members} member(s)</small></b>
  <span style={{color:expired(r)?"#ffc27a":"#66ddcd"}}>{r.stage||"Unclassified"}<small>{expired(r)?"Expired ":r.ends?"Ends ":""}{r.ends}</small></span>
  <span>{r.monthly==null?"—":usd(r.monthly)+" / mo"}</span>
- <button disabled={busy} onClick={()=>{msg("");set(r)}}>Edit plan</button></article>)}
+ {r.stage!=="Internal"&&<button disabled={busy} onClick={()=>{msg("");set(r)}}>Edit plan</button>}
+ {r.invite&&<div style={{width:"100%",overflowWrap:"anywhere"}}><small>{r.invite.email} · {r.invite.status} · {new Date(r.invite.expires).toLocaleString()}</small>
+ <section>{r.invite.status==="Pending"&&<>
+ <button disabled={busy||expired(r)||r.stage==="Suspended"} onClick={async()=>{
+ const invitation="You’re invited to administer "+r.name+". Open https://aircraft-maintenance-tracker.vercel.app and choose Sign Up → "+(r.category==="Fleet"?"Company fleet":"Personal aircraft")+". Use "+r.invite.email+", then confirm your email and sign in. Invitation expires "+new Date(r.invite.expires).toUTCString()+"."
+ try{await navigator.clipboard.writeText(invitation);msg("Copied. Send the invitation to "+r.invite.email)}catch{window.prompt("Copy invitation",invitation)}
+ }}>Copy invitation</button>
+ <button disabled={busy} onClick={()=>sync({cmd:"cancel",id:r.id,expires:r.invite.expires})}>Cancel invitation</button></>}
+ <button disabled={busy||expired(r)||r.stage==="Suspended"} onClick={()=>sync({cmd:"renew",id:r.id,expires:r.invite.expires})}>Renew for 7 days</button></section></div>}</article>)}
  {!shown.length&&<p>No matching customers.</p>}</>}
  </main></div>
 }
