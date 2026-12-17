@@ -142,13 +142,13 @@ function Tracker() {
     async function check() {
       const { data, error } = await supabase
         .from("profiles")
-        .select("company_id,role")
+        .select("company_id,role,companies(id)")
         .eq("id", profile.id)
         .maybeSingle();
       if (
         live &&
         !error &&
-        (data?.role !== profile.role || data?.company_id !== profile.company_id)
+        (!data?.companies?.id || data?.role !== profile.role || data?.company_id !== profile.company_id)
       )
         window.location.reload();
     }
@@ -195,8 +195,20 @@ function Tracker() {
       p.company_id !== p.companies.id ||
       !current.user.email_confirmed_at
     ) {
+      let reason = null;
+      if (current.user.email_confirmed_at && p?.company_id && !result.error) {
+        try {
+          const response = await supabase.rpc("my_plan_issue");
+          if (!response.error) reason = response.data;
+        } catch { /* Keep generic denial when the status check fails. */ }
+      }
+      if ((await supabase.auth.getSession()).data.session?.user.id !== uid) return;
+      show(false); setAuthPassword("");
       await supabase.auth.signOut({ scope: "local" });
-      N("Access unavailable. Verify your email or contact the administrator.");
+      N(reason === "suspended" ? "Your subscription is currently suspended. Please contact support to restore access."
+        : reason === "trial" ? "Your trial has ended. Please contact support to activate your subscription."
+        : reason === "expired" ? "Your subscription has expired. Please contact support to renew it."
+        : "Access unavailable. Verify your email or contact the administrator.");
       return;
     }
     if ((await supabase.auth.getSession()).data.session?.user.id !== uid)
@@ -233,6 +245,7 @@ function Tracker() {
         S(false);show(false);confirmPassword("");
         N("If eligible, check your inbox to verify your email. Then sign in.");
       } else {
+        show(false); setAuthPassword("");
         const { error } = await supabase.auth.signInWithPassword(credentials);
         if (error)
           N("Sign-in failed. Check your email and password, or choose Forgot password.");
