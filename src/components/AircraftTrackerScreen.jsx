@@ -1,5 +1,5 @@
 import MaintenanceOnboarding from "./MaintenanceOnboarding";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../supabaseClient";
 import "../App.css";
 
@@ -7,6 +7,11 @@ const callback = new URLSearchParams(location.hash.slice(1))
 const recovery = callback.get("type")==="recovery" || new URLSearchParams(location.search).has("reset")
 const failedLink = callback.has("error") || new URLSearchParams(location.search).has("error")
 export default function AircraftTrackerScreen(){
+  useEffect(()=>{
+    const old=document.title
+    document.title="SkySensei Maintenance"
+    return ()=>{document.title=old}
+  },[])
   if(recovery || failedLink) return <Recovery/>
   return <Tracker/>
 }
@@ -20,7 +25,7 @@ function Tracker() {
     B(true);N("")
     try {
       const {error}=resend ? await supabase.auth.resend({type:"signup",email})
-        : await supabase.auth.resetPasswordForEmail(email,{redirectTo:location.origin+"/?reset=1"})
+        : await supabase.auth.resetPasswordForEmail(email,{redirectTo:"https://maintenance.skysensei.ai/?reset=1"})
       N(error?.status===429?"Too many requests. Wait a few minutes and try again.":error?"Unable to request email. Try again shortly.":resend?"If confirmation is pending, check your inbox and spam folder.":"If eligible, check your inbox and spam folder. Use only the newest reset link.")
     }catch{N("Connection failed. Please retry.")}finally{B(false)}
   }
@@ -391,60 +396,70 @@ function Tracker() {
     loadFleetStatuses(data || []);
   }
 
-  async function loadFleetStatuses(aircraftList) {
-    if (!aircraftList?.length) {
-      setFleetStatusMap({});
-      return;
-    }
+  const [setupTarget, setSetupTarget] = useState(null);
+  const [checks, setChecks] = useState({});
+  const requests = useRef({});
+  function startSetup(plane) {
+    setSetupTarget(plane.id);
+    setCompletionId(null);
+    setActiveView("maintenance-detail");
+    setDiscrepancies([]);
+    setMaintenanceEvents([]);
+    setSelectedAircraft(plane);
+    loadDiscrepancies(plane.id);
+    loadMaintenanceEvents(plane.id);
+    loadDocuments(plane.id);
+  }
 
-    const aircraftIds = aircraftList.map((plane) => plane.id);
+  function summarize(plane, issues, events, available) {
+    const gaps = [];
+    if (!plane?.make || !plane?.model || !plane?.serial_number) gaps.push("make, model or serial number");
+    if (!(Number(plane?.current_tach)>0)) gaps.push("current tach");
+    if (!(Number(plane?.total_time)>0)) gaps.push("airframe total time");
+    if (!plane?.maintenance_setup?.program || !plane?.maintenance_setup?.jurisdiction) gaps.push("inspection program or jurisdiction");
+    if (!events.length) gaps.push("active maintenance schedule");
+    if (events.some(e => e.history_status==="unknown" || (!e.due_date && !e.due_tach) || (e.due_date && !Number.isFinite(Date.parse(e.due_date))) || (e.due_tach!=null && !(Number(e.due_tach)>0)))) gaps.push("service history or due values");
+    const drivers = events.map(e => getMaintenanceStatus(e, plane));
+    const red = issues.some(i=>i.is_grounding || i.severity==="red") || drivers.some(d=>d.color==="red");
+    const yellow = issues.length || drivers.some(d=>d.color==="yellow" && d.label!=="History needed");
+    const note = !available ? "Status unavailable. Reload to check records." :
+      gaps.length ? "Setup incomplete — check " + gaps.join(", ") + "." : "";
+    const color = red ? "red" : yellow ? "yellow" : note ? "gray" : "green";
+    const label = color==="gray" ? (available ? "Setup incomplete" : "Checking records") : color.toUpperCase();
+    const message = red ? "Grounding discrepancy or overdue maintenance." :
+      yellow ? "Open discrepancy or upcoming maintenance." :
+      note || "No alerts in the recorded items.";
+    return {color,label,message,note,unavailable:!available,incomplete:available && gaps.length>0};
+  }
 
-    const { data: openDiscrepancies } = await supabase
-      .from("aircraft_discrepancies")
-      .select("aircraft_id, severity, is_grounding, status")
-      .in("aircraft_id", aircraftIds)
-      .eq("status", "open");
-
-    const statusMap = {};
-
-    aircraftList.forEach((plane) => {
-      const planeDiscrepancies =
-        openDiscrepancies?.filter((item) => item.aircraft_id === plane.id) ||
-        [];
-
-      if (
-        planeDiscrepancies.some(
-          (item) => item.is_grounding || item.severity === "red",
-        )
-      ) {
-        statusMap[plane.id] = {
-          color: "red",
-          label: "RED",
-        };
-      } else if (planeDiscrepancies.length > 0) {
-        statusMap[plane.id] = {
-          color: "yellow",
-          label: "YELLOW",
-        };
-      } else {
-        statusMap[plane.id] = {
-          color: "green",
-          label: "GREEN",
-        };
-      }
-    });
-
-    setFleetStatusMap(statusMap);
+  async function loadFleetStatuses(list) {
+    const ticket = Symbol();
+    requests.current.fleet = ticket;
+    setFleetStatusMap({});
+    const entries = await Promise.all(list.map(async plane => {
+      const [issues, events] = await Promise.all([
+        supabase.from("aircraft_discrepancies").select("severity,is_grounding",{count:"exact"}).eq("aircraft_id",plane.id).eq("status","open"),
+        supabase.from("aircraft_maintenance_events").select("*",{count:"exact"}).eq("aircraft_id",plane.id).eq("status","active")
+      ]);
+      const ok = [issues,events].every(r=>!r.error && r.data?.length===r.count);
+      return [plane.id,summarize(plane,issues.data||[],events.data||[],ok)];
+    }));
+    if (requests.current.fleet===ticket) setFleetStatusMap(Object.fromEntries(entries));
   }
 
   async function loadDiscrepancies(aircraftId) {
-    const { data, error } = await supabase
+    const ticket = Symbol();
+    requests.current.issues = ticket;
+    setChecks(old=>({...old,issues:null}));
+    const { data, error, count } = await supabase
       .from("aircraft_discrepancies")
-      .select("*")
+      .select("*",{count:"exact"})
       .eq("aircraft_id", aircraftId)
       .eq("status", "open")
       .order("reported_at", { ascending: false });
 
+    if (requests.current.issues!==ticket) return;
+    if (!error && data?.length===count) setChecks(old=>({...old,issues:aircraftId}));
     if (error) {
       alert(error.message);
       return;
@@ -454,13 +469,18 @@ function Tracker() {
   }
 
   async function loadMaintenanceEvents(aircraftId) {
-    const { data, error } = await supabase
+    const ticket = Symbol();
+    requests.current.events = ticket;
+    setChecks(old=>({...old,events:null}));
+    const { data, error, count } = await supabase
       .from("aircraft_maintenance_events")
-      .select("*")
+      .select("*",{count:"exact"})
       .eq("aircraft_id", aircraftId)
       .eq("status", "active")
       .order("created_at", { ascending: false });
 
+    if (requests.current.events!==ticket) return;
+    if (!error && data?.length===count) setChecks(old=>({...old,events:aircraftId}));
     if (error) {
       alert(error.message);
       return;
@@ -489,6 +509,8 @@ function Tracker() {
   }
 
   function openAircraftDashboard(plane) {
+    setDiscrepancies([]);
+    setMaintenanceEvents([]);
     setSelectedAircraft(plane);
     loadDiscrepancies(plane.id);
     loadMaintenanceEvents(plane.id);
@@ -723,8 +745,8 @@ function Tracker() {
     setShowMaintenanceForm(false);
   }
 
-  function getMaintenanceStatus(item) {
-    const currentTach = Number(selectedAircraft?.current_tach || 0);
+  function getMaintenanceStatus(item, plane=selectedAircraft) {
+    const currentTach = Number(plane?.current_tach || 0);
 
     if (item.due_tach && currentTach >= Number(item.due_tach)) {
       return {
@@ -807,48 +829,8 @@ function Tracker() {
       .filter((item) => item.computed.color !== "green");
   }, [maintenanceEvents, selectedAircraft]);
 
-  const aircraftStatus = useMemo(() => {
-    if (
-      discrepancies.some((item) => item.is_grounding || item.severity === "red")
-    ) {
-      return {
-        color: "red",
-        label: "Red",
-        message: "Aircraft has grounding discrepancy or overdue maintenance.",
-      };
-    }
-
-    if (maintenanceDrivers.some((item) => item.computed.color === "red")) {
-      return {
-        color: "red",
-        label: "Red",
-        message: "Aircraft grounded or maintenance overdue.",
-      };
-    }
-
-    if (discrepancies.some((item) => item.severity === "yellow")) {
-      return {
-        color: "yellow",
-        label: "Yellow",
-        message: "Aircraft has open discrepancies or upcoming attention items.",
-      };
-    }
-
-    if (maintenanceDrivers.some((item) => item.computed.color === "yellow")) {
-      return {
-        color: "yellow",
-        label: "Yellow",
-        message: "Aircraft has open discrepancies or upcoming attention items.",
-      };
-    }
-
-    return {
-      color: "green",
-      label: "Green",
-      message:
-        "All systems good. No open discrepancies or upcoming maintenance.",
-    };
-  }, [discrepancies, maintenanceDrivers]);
+  const aircraftStatus = summarize(selectedAircraft, discrepancies, maintenanceEvents,
+    !!selectedAircraft && checks.events===selectedAircraft.id && checks.issues===selectedAircraft.id);
 
   async function uploadAircraftDocument(event) {
     const file = event.target.files?.[0];
@@ -1083,14 +1065,15 @@ function Tracker() {
       <div className="app-shell">
         <div className="dashboard">
           <main className="content">
-            <section className="card">
-              <div className="eyebrow">SECURE ACCESS</div>
-              <h1 className="hero-title">Aircraft Maintenance Tracker</h1>
+            <section className="card ss-login">
+              <SkyBrand/>
+              <div style={{marginTop:12,color:"#E5EAF2"}}>Your AI Mentor for Safer Flying</div>
+              <h1 className="hero-title">{signup?"Create your account":help?"Reset your password":"Sign in"}</h1>
               <form onSubmit={help?e=>{e.preventDefault();requestMail()}:submitAccess}>
                 <p className="section-text">
                   {signup
                     ? "Invitation required. Use the exact email address approved for your account."
-                    : help ? "Enter your account email to receive a password reset link." : "Sign in to your account."}
+                    : help ? "Enter your account email to receive a password reset link." : "Access your aircraft, flight logs and maintenance records."}
                 </p>
                 {signup && (
                   <label>
@@ -1167,8 +1150,8 @@ function Tracker() {
     <div className="app-shell">
       <div className="dashboard">
         <div className="topbar">
-          <div className="company-name">
-            {company?.name || "Aircraft Maintenance Tracker"}
+          <div className="ss-workspace"><SkyBrand/>
+            <div className="company-name">{company?.name}</div>
           </div>
 
           <div className="topbar-actions">
@@ -1184,6 +1167,8 @@ function Tracker() {
                 className="nav-button"
                 onClick={() => {
                   if (view === "logout") return signOut();
+                  setSetupTarget(null);
+                  if (view==="fleet" && company?.id) loadAircraft(company.id);
                   setActiveView(view);
                   setSelectedAircraft(null);
                   setDiscrepancies([]);
@@ -1205,6 +1190,7 @@ function Tracker() {
         </div>
 
         <main className="content">
+          <style>{`.aircraft-card{flex-wrap:wrap}.fleet-status-badge.gray{background:#334155;color:#f1f5f9;border:1px solid #94a3b8}.status-light.gray{background:#94a3b8}.status-title.gray{font-size:26px;color:#cbd5e1}.ss-counts{display:grid;grid-template-columns:1fr 1fr;gap:14px;text-align:center;font-size:14px}.ss-counts strong{display:block;font-size:26px;margin-bottom:3px}.ss-setup{background:#1659bb;color:white;border:1px solid #69aaff;padding:12px;border-radius:10px;font-weight:700;cursor:pointer}`}</style>
           {activeView === "admin" && !personal && isAdmin() ? (
             <AdminPanel company={company} />
           ) : !selectedAircraft || activeView === "maintenance-detail" ? (
@@ -1224,6 +1210,8 @@ function Tracker() {
                     <div className="stat-divider"/>
                     <button className="secondary-button" onClick={()=>{
                       setSelectedAircraft(null);
+                      setSetupTarget(null);
+                      if (activeView!=="fleet") loadAircraft(company.id);
                       if (!aircraft.length) {
                         setActiveView("fleet"); setShowAircraftForm(true);
                         requestAnimationFrame(()=>document.querySelector("#owner-setup input")?.focus());
@@ -1232,8 +1220,8 @@ function Tracker() {
                   </div>
                 </> : <>
                 <div className="card">
-                  <div className="eyebrow">AI MENTOR FOR SAFER FLYING</div>
-                  <h1 className="hero-title">Aircraft Maintenance Tracker</h1>
+                  <div className="eyebrow">FLEET OPERATIONS</div>
+                  <h1 className="hero-title">{activeView==="maintenance"?"Fleet maintenance":"Fleet overview"}</h1>
                   <p className="hero-text">
                     Track aircraft status, tach time, total time, inspections,
                     oil changes, discrepancies, and FlightAware links from a
@@ -1245,8 +1233,15 @@ function Tracker() {
                   <div className="stat-number">{aircraft.length}</div>
                   <div className="stat-label">Aircraft in Fleet</div>
                   <div className="stat-divider" />
-                  <div className="stat-number green">{aircraft.length}</div>
-                  <div className="stat-label">Currently Active</div>
+                  <div className="ss-counts" aria-label="Fleet status">
+                    {[["green","Green","#4ade80"],["yellow","Yellow","#facc15"],["red","Red","#fb7185"],["gray","Setup incomplete","#cbd5e1"]].map(([key,label,tint])=>
+                      <div key={key}><strong style={{color:tint}}>{aircraft.filter(p=>{
+                        const state=fleetStatusMap[p.id];
+                        return state?.color===key && (key!=="gray" || state.incomplete);
+                      }).length}</strong>{label}</div>)}
+                  </div>
+                  {aircraft.some(p=>!fleetStatusMap[p.id] || fleetStatusMap[p.id].unavailable) &&
+                    <p role="status">Some records are loading or unavailable.</p>}
                 </div>
                 </>}
               </section>
@@ -1276,10 +1271,10 @@ function Tracker() {
                                 <span
                                   className={
                                     "fleet-status-badge " +
-                                    (fleetStatusMap[plane.id]?.color || "green")
+                                    (fleetStatusMap[plane.id]?.color || "gray")
                                   }
                                 >
-                                  {fleetStatusMap[plane.id]?.label || "GREEN"}
+                                  {fleetStatusMap[plane.id]?.label || "CHECKING"}
                                 </span>
                               </div>
 
@@ -1310,6 +1305,9 @@ function Tracker() {
                               Edit
                             </button>
 
+                            {fleetStatusMap[plane.id]?.incomplete && canManageMaintenance() &&
+                              <button className="ss-setup" onClick={()=>startSetup(plane)}>Complete Aircraft Setup</button>}
+                            {fleetStatusMap[plane.id]?.note && fleetStatusMap[plane.id].color!=="gray" && <small>{fleetStatusMap[plane.id].note}</small>}
                             <button
                               className="link-button"
                               onClick={() => openAircraftDashboard(plane)}
@@ -1588,6 +1586,8 @@ function Tracker() {
                         <button
                           className="link-button"
                           onClick={() => {
+                            setDiscrepancies([]);
+                            setMaintenanceEvents([]);
                             setSelectedAircraft(plane);
                             setCompletionId(null);
                             setActiveView("maintenance-detail");
@@ -1611,7 +1611,7 @@ function Tracker() {
                     className="back-button"
                     onClick={() => {
                       setSelectedAircraft(null);
-                      setActiveView("maintenance");
+                      setSetupTarget(null); setActiveView("maintenance");
                     }}
                   >
                     ← Back to Maintenance Center
@@ -1684,7 +1684,7 @@ function Tracker() {
                   </div>
                   {canManageMaintenance() && (
                     <MaintenanceOnboarding
-                      initialEvent={completionId}
+                      initialEvent={completionId} startOpen={setupTarget===selectedAircraft.id}
                       key={selectedAircraft.id}
                       aircraft={selectedAircraft}
                       company={company}
@@ -1728,6 +1728,8 @@ function Tracker() {
                     {aircraftStatus.label}
                   </div>
                   <div className="status-message">{aircraftStatus.message}</div>
+                  {aircraftStatus.incomplete && canManageMaintenance() &&
+                    <button style={{marginTop:16}} className="ss-setup" onClick={()=>startSetup(selectedAircraft)}>Complete Aircraft Setup</button>}
                 </div>
               </section>
 
@@ -1740,10 +1742,11 @@ function Tracker() {
                 {discrepancies.length === 0 &&
                 maintenanceDrivers.length === 0 ? (
                   <div className="empty-small">
-                    No open discrepancies or upcoming maintenance items.
+                    {aircraftStatus.note || "No alerts in the recorded items."}
                   </div>
                 ) : (
                   <div className="status-list">
+                    {aircraftStatus.note && <p>{aircraftStatus.note}</p>}
                     {discrepancies.map((item) => (
                       <div className="status-item" key={item.id}>
                         <div>
@@ -2914,13 +2917,12 @@ function AdminPanel({ company }) {
             {!data.pending.length && <p>No outstanding invitations.</p>}
             {data.pending.map((i) => {
               const message =
-                "You are invited to " +
+                "SkySensei Maintenance: You are invited to " +
                 (i.kind === "personal"
                   ? "track your personal aircraft"
                   : company.name) +
                 ". Open " +
-                location.origin +
-                location.pathname +
+                "https://maintenance.skysensei.ai" +
                 " and choose Sign Up → " +
                 (i.kind === "personal"
                   ? "Personal aircraft"
@@ -3074,7 +3076,7 @@ function Platform({rows,update,exit}){
  .pa input{flex:1}.pa label>*{display:block;width:100%;margin-top:6px}
  .pa h1{font-size:29px;margin:6px 0}.pa article b{flex:1 1 190px;overflow-wrap:anywhere}
  `}</style>
- <header><div><small style={{color:"#51d7df",letterSpacing:3}}>PLATFORM ADMIN</small><h1>Customer overview</h1></div>
+ <header><div><SkyBrand moduleName="Platform Admin"/><h1>Customer overview</h1></div>
  <button disabled={busy||!!draft} onClick={()=>sync()}>Refresh</button><button onClick={exit}>Sign out</button></header>
  <section>{[["Workspaces",rows.length],["Aircraft",rows.reduce((n,r)=>n+r.aircraft,0)],["Active plans",active.length],["Current trials",rows.filter(r=>r.stage==="Trial"&&!expired(r)).length],["Monthly recurring",usd(active.reduce((n,r)=>n+Number(r.monthly),0))]].map(([k,v])=><div key={k}><small>{k}</small><strong>{v}</strong></div>)}</section>
  <small>Monthly recurring revenue uses unexpired active plans in USD. Internal accounts are excluded. Dates use UTC.</small>
@@ -3095,7 +3097,7 @@ function Platform({rows,update,exit}){
  {r.invite&&<div style={{width:"100%",overflowWrap:"anywhere"}}><small>{r.invite.email} · {r.invite.status} · {new Date(r.invite.expires).toLocaleString()}</small>
  <section>{r.invite.status==="Pending"&&<>
  <button disabled={busy||expired(r)||r.stage==="Suspended"} onClick={async()=>{
- const invitation="You’re invited to administer "+r.name+". Open https://aircraft-maintenance-tracker.vercel.app and choose Sign Up → "+(r.category==="Fleet"?"Company fleet":"Personal aircraft")+". Use "+r.invite.email+", then confirm your email and sign in. Invitation expires "+new Date(r.invite.expires).toUTCString()+"."
+ const invitation="You’re invited to administer a SkySensei Maintenance workspace: "+r.name+". Open https://maintenance.skysensei.ai and choose Sign Up → "+(r.category==="Fleet"?"Company fleet":"Personal aircraft")+". Use "+r.invite.email+", then confirm your email and sign in. Invitation expires "+new Date(r.invite.expires).toUTCString()+"."
  try{await navigator.clipboard.writeText(invitation);msg("Copied. Send the invitation to "+r.invite.email)}catch{window.prompt("Copy invitation",invitation)}
  }}>Copy invitation</button>
  <button disabled={busy} onClick={()=>sync({cmd:"cancel",id:r.id,expires:r.invite.expires})}>Cancel invitation</button></>}
@@ -3152,7 +3154,7 @@ function Recovery(){
    }catch{msg("Connection interrupted. Try signing in before requesting another link.")}finally{lock(false)}
  }
  return <div className="app-shell"><main className="dashboard"><section className="card">
- <div className="eyebrow">AIRCRAFT MAINTENANCE TRACKER</div><h1>{recovery?"Reset password":"Email link"}</h1>
+ <SkyBrand/><h1>{recovery?"Reset password":"Email link"}</h1>
  {user&&<form onSubmit={save}><p>{user.email} · Use at least 12 characters.</p>
  <Secret title="New password" visible={visible} show={show} fresh value={pw} change={write}/>
  <Secret title="Confirm password" visible={visible} show={show} fresh value={repeat} change={confirm}/>
@@ -3160,4 +3162,30 @@ function Recovery(){
  <p role="status">{note}</p>
  <button className="secondary-button" disabled={busy} onClick={async()=>{if(user)await supabase.auth.signOut({scope:"local"});location.replace("/")}}>Back to sign in</button>
  </section></main></div>
+}
+
+function SkyBrand({moduleName="Maintenance"}){
+  return <span className="ss-brand">
+    <style>{`.ss-login.card,.pa{background:linear-gradient(120deg,#061326,#0B1B3B 65%,#1B3A6B);border-top:1px solid #4fa3ff}.ss-brand strong{font-style:normal}.ss-brand{display:inline-flex;align-items:center;gap:12px;text-align:left;vertical-align:middle;font:italic 700 29px/1.05 Arial,sans-serif;color:white;letter-spacing:-1px}
+.ss-brand svg{flex:none;width:65px;height:50px}
+.ss-brand b{color:#4FA3FF;font-weight:inherit}
+.ss-brand strong{display:block;font:700 10px/1.3 Arial,sans-serif;letter-spacing:2.2px;text-transform:uppercase;margin-top:5px;color:#c3d8ef}
+.ss-workspace{display:flex;flex-wrap:wrap;gap:10px 24px;align-items:center;min-width:0;overflow-wrap:anywhere}
+.app-shell .topbar:has(.ss-brand){flex-wrap:wrap;gap:16px;height:auto;padding-block:18px}
+.app-shell .topbar-actions:has(button){flex-wrap:wrap;max-width:100%}
+.ss-workspace .company-name{font-size:18px}
+.ss-login{max-width:850px;margin:auto}
+.ss-login h1.hero-title{font-size:clamp(28px,4vw,40px);margin:26px 0 10px}
+.ss-login form p.section-text{margin-bottom:20px}`}</style>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 138" width="64" height="50" aria-hidden="true">
+<defs>
+<linearGradient id="ssSilver" x2="90%" y2="40%"><stop stopColor="#8ea7c9"/><stop offset=".6" stopColor="#e5eaf2"/><stop offset="1" stopColor="#ffffff"/></linearGradient>
+<linearGradient id="ssOrbit" x2="90%" y2="20%"><stop stopColor="#0070ea"/><stop offset=".6" stopColor="#73e6ff"/><stop offset="1" stopColor="#1599ff"/></linearGradient>
+</defs>
+<path fill="url(#ssSilver)" d="M49 6Q43 39 86 59Q105 68 113 81Q72 115 31 81Q53 87 76 81Q15 82 24 46Q38 63 67 69Q31 53 31 32Q37 19 49 6M83 53Q83 39 93 28Q94 41 102 51Q97 38 98 23Q110 14 125 10Q106 40 119 79Q108 64 83 53"/>
+<path fill="#4fa3ff" d="M78 111Q101 103 121 87Q130 101 134 120Q124 105 78 111"/>
+<path fill="url(#ssOrbit)" d="M32 91C-17 136 91 112 145 57C179 22 141 23 120 31C158 15 197 23 148 64C93 113  -43 152 32 91Z"/>
+</svg>
+    <span>Sky<b>Sensei</b><strong>{moduleName}</strong></span>
+  </span>
 }

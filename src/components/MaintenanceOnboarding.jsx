@@ -16,7 +16,7 @@ async function read(request) {
   return data;
 }
 export default function MaintenanceOnboarding({
-  initialEvent,
+  initialEvent, startOpen,
   aircraft,
   company,
   onApproved,
@@ -24,11 +24,11 @@ export default function MaintenanceOnboarding({
   return (
     <Plan
       key={aircraft.id}
-      {...{ aircraft, company, onApproved, initialEvent }}
+      {...{ aircraft, company, onApproved, initialEvent, startOpen }}
     />
   );
 }
-function Plan({ aircraft, company, onApproved, initialEvent }) {
+function Plan({ aircraft, company, onApproved, initialEvent, startOpen }) {
   const [history, H] = useState(0);
   const [book, K] = useState(null);
   const [fault, X] = useState("");
@@ -97,9 +97,10 @@ function Plan({ aircraft, company, onApproved, initialEvent }) {
       S(a.maintenance_setup || {});
       storeSetup(a.maintenance_setup || {});
       const ev = await refresh();
-      O(!ev.some((e) => e.status === "active"));
+      O(startOpen || !ev.some((e) => e.status === "active"));
       A(true);
       L(true);
+
     });
   }, [aid]);
   const matches = catalog(aircraft, setup, parts, rows);
@@ -429,6 +430,9 @@ function Plan({ aircraft, company, onApproved, initialEvent }) {
       </div>
     );
   }
+  useEffect(() => {
+    if (loaded && startOpen) document.getElementById("ss-plan-heading")?.focus();
+  }, [loaded, startOpen]);
   if (!loaded)
     return <p role="status">{msg || "Loading maintenance schedule…"}</p>;
   return (
@@ -569,7 +573,7 @@ function Plan({ aircraft, company, onApproved, initialEvent }) {
         </div>
         {open && (
           <>
-            <h3>Build my maintenance plan · {aircraft.tail_number}</h3>
+            <h3 id="ss-plan-heading" tabIndex={-1}>Build my maintenance plan · {aircraft.tail_number}</h3>
             <p>
               {aircraft.make} {aircraft.model} · S/N{" "}
               {aircraft.serial_number || "needed"}
