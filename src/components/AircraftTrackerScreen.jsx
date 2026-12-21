@@ -1723,7 +1723,7 @@ function Tracker() {
             </>
           ) : (
             <>
-              {single ? <OwnerOverview key={selectedAircraft.id} plane={selectedAircraft}
+              {single ? <OwnerOverview reload={loadMaintenanceEvents} key={selectedAircraft.id} plane={selectedAircraft}
                 status={aircraftStatus} issues={discrepancies} events={maintenanceEvents}
                 checks={checks} manage={manageAircraft} editable={canManageMaintenance()}
                 setup={()=>startSetup(selectedAircraft)} maintenance={()=>goToPlane("maintenance-detail")}
@@ -3222,7 +3222,57 @@ function SkyBrand({moduleName="Maintenance"}){
   </span>
 }
 
-function OwnerOverview({plane,status,issues,events,checks,manage,editable,setup,maintenance,classify,report,flightOpen,reportOpen}){
+function planFlag(e,tach,now,limits){
+  const [pd,ph,sd,sh]=limits;
+  const valid=n=>n!=null&&String(n).trim()!==""&&Number.isFinite(+n)&&+n>=0;
+  const date=e.due_date;
+  const dt=new Date(date+"T00:00:00Z");
+  const d=date&&Number.isFinite(+dt)&&dt.toISOString().slice(0,10)===date?
+    (+dt-Date.UTC(now.getFullYear(),now.getMonth(),now.getDate()))/86400000:null;
+  const h=valid(e.due_tach)&&valid(tach)?Math.round((e.due_tach-tach)*100)/100:null;
+  const missing=(d===null&&(!!date||e.interval_months>0))||(h===null&&(e.due_tach!=null||e.interval_hours>0))||(d===null&&h===null)||e.history_status==="unknown";
+  const hit=(days,hours)=>(d!==null&&d<=days)||(h!==null&&h<=hours);
+  const rank=hit(-1,-0.01)?0:hit(0,0)?1:hit(sd,sh)?2:hit(pd,ph)?3:missing?4:5;
+  const detail=[d!==null&&dt.toLocaleDateString("en-US",{timeZone:"UTC",month:"short",day:"numeric",year:"numeric"})+" · "+(d===0?"Today":Math.abs(d)+" days "+(d<0?"overdue":"left")),
+    h!==null&&"Tach "+Number(e.due_tach).toLocaleString("en-US")+" · "+Math.abs(h)+" hrs "+(h<0?"overdue":"left"),missing&&rank!==4&&"Missing data"].filter(Boolean);
+  return {rank,detail,label:["Overdue","Due now","Due soon","Plan maintenance","Missing data","Upcoming"][rank],color:["#ff8989","#ff8989","#ffad67","#ffdb68","#bdcde1","#72baff"][rank]};
+}
+
+function Booking({e,editable,reload}){
+  const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  const a=e.ss_booking;
+  if(a===undefined)return <small>Booking unavailable</small>;
+  async function save(value){
+    setBusy(true);setError("");
+    try{
+      let q=supabase.from("aircraft_maintenance_events").update({ss_booking:value}).eq("id",e.id).eq("aircraft_id",e.aircraft_id).eq("status","active");
+      for(const k of ["due_date","due_tach","last_completed_date","last_completed_tach","ss_booking"])
+        q=e[k]==null?q.is(k,null):q.eq(k,k==="ss_booking"?JSON.stringify(e[k]):e[k]);
+      const result=await q.select("id").single();
+      if(result.error||!result.data)throw Error();
+      setOpen(false);await reload(e.aircraft_id);
+    }catch{setError("Could not confirm save. Refresh and check the item before retrying.")}
+    finally{setBusy(false)}
+  }
+  return <div style={{marginTop:10}}>
+    <div className="so-line"><small>{a?[a.started?"In progress":"Scheduled",a.date,a.shop].filter(Boolean).join(" · "):"Not scheduled"}</small>
+    {editable&&!open&&<button type="button" onClick={()=>setOpen(true)}>{a?"Edit appointment":"Schedule"}</button>}</div>
+    {a?.date>e.due_date&&e.due_date&&<small style={{color:"#ff8989"}}>Appointment after due date</small>}
+    {error&&<p role="alert">{error}</p>}
+    {open&&editable&&<form onSubmit={ev=>{ev.preventDefault();const f=Object.fromEntries(new FormData(ev.currentTarget));save({...f,started:!!f.started})}}>
+      <p>Record a booking here after contacting the shop. No request will be sent.</p>
+      <fieldset disabled={busy} style={{border:0,padding:0,minWidth:0}}>
+      {[["date","Appointment date","date"],["shop","Facility","text"],["cost","Estimated cost ($)","number"],["duration","Expected downtime (days)","number"],["notes","Notes","text"]].map(([name,label,type])=>
+        <label key={name} style={{display:"block",margin:"10px 0"}}>{label}<input style={{display:"block",width:"100%",boxSizing:"border-box",padding:9,colorScheme:"dark"}} type={type} name={name} defaultValue={a?.[name]??""} required={name==="date"} min={type==="number"?0:undefined} step={type==="number"?"0.01":undefined} maxLength={700}/></label>)}
+      <label><input type="checkbox" name="started" defaultChecked={a?.started}/> Work in progress</label>
+      <p>Record completed service in the full schedule.</p>
+      <div className="so-actions"><button>Save appointment</button><button type="button" onClick={()=>setOpen(false)}>Cancel</button>
+      {a&&<button type="button" onClick={()=>{if(window.confirm("Remove booking from SkySensei only?"))save(null)}}>Remove booking</button>}</div>
+      </fieldset></form>}
+  </div>
+}
+
+function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable,setup,maintenance,classify,report,flightOpen,reportOpen}){
   function jump(id,open){
     const button=document.getElementById(id);
     if(!button)return;
@@ -3230,9 +3280,14 @@ function OwnerOverview({plane,status,issues,events,checks,manage,editable,setup,
     requestAnimationFrame(()=>button.closest("section")?.scrollIntoView({block:"start"}));
   }
   const tones={green:"#50dfa1",red:"#ff8282",yellow:"#ffd071",gray:"#c3d1e4"};
-  const priority={red:0,yellow:1,green:2};
-  const rows=events.map(e=>({...e,flag:classify(e,plane)})).sort((a,b)=>
-    priority[a.flag.color]-priority[b.flag.color] ||
+  const [limits,setLimits]=useState(()=>{
+    try{const v=JSON.parse(localStorage.getItem("ss-plan:"+plane.id));if(Array.isArray(v)&&v.length===4&&v.every(n=>Number.isFinite(n)&&n>0)&&v[0]>v[2]&&v[1]>v[3])return v}catch{}
+    return [60,20,30,10]
+  });
+  const [now,setNow]=useState(new Date());
+  useEffect(()=>{const timer=setInterval(()=>setNow(new Date()),60000);return ()=>clearInterval(timer)},[]);
+  const rows=events.map(e=>({...e,flag:planFlag(e,plane.current_tach,now,limits)})).sort((a,b)=>
+    a.flag.rank-b.flag.rank ||
     (a.due_date||"9999").localeCompare(b.due_date||"9999") ||
     (a.due_tach??Infinity)-(b.due_tach??Infinity));
   const fmt=n=>Number(n)>0?Number(n).toLocaleString("en-US",{minimumFractionDigits:1,maximumFractionDigits:2}):"—";
@@ -3269,14 +3324,20 @@ function OwnerOverview({plane,status,issues,events,checks,manage,editable,setup,
       </div>
     </section>
     <section className="card">
-      <div className="so-line"><h2>Maintenance due</h2><button onClick={maintenance}>Full schedule →</button></div>
-      {checks.events!==plane.id?<p>Schedule not yet available.</p>:!rows.length?<p>No active items recorded.</p>:<>
-        {rows.slice(0,4).map(e=><div key={e.id} className="so-row">
-          <span><b>{e.item_name}</b><small>{[e.due_date,e.due_tach!=null?"Tach "+fmt(e.due_tach):null].filter(Boolean).join(" · ")||"Due values missing"}</small></span>
-          <span style={{color:tones[e.flag.color]}}>{e.flag.color==="green"?(e.due_date||e.due_tach?"Scheduled":"Check data"):e.flag.label}</span>
-        </div>)}
-        {rows.length>4 && <p>{rows.length-4} more in the full schedule</p>}
-      </>}
+      <div className="so-line"><h2>Maintenance planner</h2><button onClick={maintenance}>Full schedule →</button></div>
+      <details style={{marginTop:14}}><summary style={{cursor:"pointer"}}>Planning alerts · {limits[0]} days / {limits[1]} hrs</summary>
+      <p>Either limit triggers an alert. These settings apply to this dashboard on this device only.</p>
+      <form onSubmit={ev=>{ev.preventDefault();const v=Array.from(new FormData(ev.currentTarget).values(),Number);
+      if(v[0]<=v[2]||v[1]<=v[3])return alert("Planning thresholds must exceed due soon thresholds.");
+      try{localStorage.setItem("ss-plan:"+plane.id,JSON.stringify(v));setLimits(v);ev.currentTarget.closest("details").open=false}catch{alert("Device storage unavailable.")}}}>
+      {["Plan · days","Plan · hrs","Due soon · days","Due soon · hrs"].map((label,i)=><label className="so-line" key={label}>{label}<input name={"v"+i} type="number" style={{width:95,padding:8}} min={1} required defaultValue={limits[i]}/></label>)}
+      <button>Save thresholds</button></form></details>
+      {checks.events!==plane.id?<p>Schedule not yet available.</p>:!rows.length?<p>No active items recorded.</p>:rows.map(e=>
+        <article key={e.id} style={{borderTop:"1px solid #ffffff23",marginTop:15,paddingTop:15}}>
+          <div className="so-line"><b>{e.item_name.replace(/ · [a-f0-9]{6}$/i,"").replace(/ · (left|right) · /i,(_,side)=>" · "+side[0].toUpperCase()+side.slice(1)+" · ")}</b><strong style={{color:e.flag.color}}>{e.flag.label}</strong></div>
+          {e.flag.detail.map(line=><small key={line}>{line}</small>)}
+          <Booking e={e} editable={editable} reload={reload}/>
+        </article>)}
     </section>
     <section className="card"><h2>Engines · time since overhaul</h2>
       {editable?<EngineReadings plane={plane}/>:<p>Maintenance access required.</p>}
