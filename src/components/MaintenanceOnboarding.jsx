@@ -2521,3 +2521,30 @@ function LifeForm({ d, mag, aircraft, busy, cancel, save, error }) {
     </form>
   );
 }
+
+export function EngineReadings({plane}) {
+  const [result,setResult]=useState(null);
+  useEffect(()=>{
+    let live=true;
+    Promise.all([
+      read(db.from("aircraft_components").select("*").eq("aircraft_id",plane.id).eq("component_type","engine")),
+      read(db.rpc("mx_lifecycle",{aid:String(plane.id),payload:null}))
+    ]).then(([parts,records])=>{
+      if(live)setResult({parts,records:records||[]});
+    }).catch(()=>{if(live)setResult({failed:true})});
+    return ()=>{live=false};
+  },[plane.id]);
+  if(!result)return <p>Loading engine records…</p>;
+  if(result.failed)return <p>Engine records unavailable. Check Components.</p>;
+  if(!result.parts.length)return <p>No engines recorded. Add them under Maintenance → Components.</p>;
+  return result.parts.map(c=>{
+    const d=result.records.find(r=>r.component_key===String(c.id) && r.slot==="unit")?.details;
+    const matched=d && JSON.stringify(d.identity)===JSON.stringify(identity(c));
+    const {hours,manual}=projection(matched?d:{},plane);
+    const known=Number.isFinite(hours) && hours>=0;
+    return <div key={c.id} className="so-row">
+      <span><b>{c.position || "Engine"}</b><small>{c.model || c.serial_number}</small></span>
+      <span><b>{known?hours.toFixed(1)+" h":"Unknown"}</b><small>{known?(manual?"Manual entry":"Meter estimate"):"Check baseline"}</small></span>
+    </div>
+  });
+}

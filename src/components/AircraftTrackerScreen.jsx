@@ -1,4 +1,4 @@
-import MaintenanceOnboarding from "./MaintenanceOnboarding";
+import MaintenanceOnboarding, { EngineReadings } from "./MaintenanceOnboarding";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../supabaseClient";
 import "../App.css";
@@ -228,7 +228,7 @@ function Tracker() {
     setProfile(p);
     setSession(current);
     setAuthPassword("");
-    loadAircraft(p.company_id);
+    loadAircraft(p.company_id, category === "Individual");
   }
   async function submitAccess(e) {
     e.preventDefault();
@@ -380,7 +380,9 @@ function Tracker() {
     return d.toISOString().slice(0, 10);
   }
 
-  async function loadAircraft(companyId) {
+  async function loadAircraft(companyId, land = false) {
+    const ticket = Symbol();
+    requests.current.aircraft = ticket;
     const { data, error } = await supabase
       .from("aircraft")
       .select("*")
@@ -392,7 +394,12 @@ function Tracker() {
       return;
     }
 
+    if (ticket !== requests.current.aircraft) return;
     setAircraft(data || []);
+    if (land && data?.length === 1) {
+      setActiveView("fleet");
+      openAircraftDashboard(data[0]);
+    }
     loadFleetStatuses(data || []);
   }
 
@@ -1059,6 +1066,22 @@ function Tracker() {
   }
 
   const personal = company?.workspaceType === "Individual";
+  const single = personal && aircraft.length === 1;
+  function goToPlane(view) {
+    setCompletionId(null);
+    setSetupTarget(null);
+    setActiveView(view);
+    if (view === "fleet") loadAircraft(company.id,true);
+    else openAircraftDashboard(aircraft[0]);
+    window.scrollTo(0,0);
+  }
+  function manageAircraft() {
+    setSelectedAircraft(null);
+    setSetupTarget(null);
+    setActiveView("fleet");
+    loadAircraft(company.id);
+    window.scrollTo(0,0);
+  }
   if (consoleRows) return <Platform rows={consoleRows} update={setConsoleRows} exit={signOut}/>;
   if (!session) {
     return (
@@ -1167,6 +1190,7 @@ function Tracker() {
                 className="nav-button"
                 onClick={() => {
                   if (view === "logout") return signOut();
+                  if (single) return goToPlane(view === "maintenance" ? "maintenance-detail" : "fleet");
                   setSetupTarget(null);
                   if (view==="fleet" && company?.id) loadAircraft(company.id);
                   setActiveView(view);
@@ -1195,7 +1219,7 @@ function Tracker() {
             <AdminPanel company={company} />
           ) : !selectedAircraft || activeView === "maintenance-detail" ? (
             <>
-              <section className="hero-grid">
+              {!(personal && selectedAircraft) && <section className="hero-grid">
                 {personal ? <>
                   <div className="card">
                     <div className="eyebrow">PERSONAL AIRCRAFT</div>
@@ -1244,7 +1268,7 @@ function Tracker() {
                     <p role="status">Some records are loading or unavailable.</p>}
                 </div>
                 </>}
-              </section>
+              </section>}
 
               {activeView === "fleet" && (
                 <>
@@ -1610,11 +1634,12 @@ function Tracker() {
                   <button
                     className="back-button"
                     onClick={() => {
+                      if (single) return goToPlane("fleet");
                       setSelectedAircraft(null);
                       setSetupTarget(null); setActiveView("maintenance");
                     }}
                   >
-                    ← Back to Maintenance Center
+                    {single ? "← Aircraft overview" : "← Back to Maintenance Center"}
                   </button>
 
                   <h2 className="section-title">
@@ -1698,7 +1723,13 @@ function Tracker() {
             </>
           ) : (
             <>
-              <section className="hero-grid">
+              {single ? <OwnerOverview key={selectedAircraft.id} plane={selectedAircraft}
+                status={aircraftStatus} issues={discrepancies} events={maintenanceEvents}
+                checks={checks} manage={manageAircraft} editable={canManageMaintenance()}
+                setup={()=>startSetup(selectedAircraft)} maintenance={()=>goToPlane("maintenance-detail")}
+                classify={getMaintenanceStatus} report={canAddDiscrepancy()}
+                flightOpen={showFlightForm} reportOpen={showDiscrepancyForm} />
+                : <>              <section className="hero-grid">
                 <div className="card">
                   <div className="eyebrow">AIRCRAFT DASHBOARD</div>
                   <h1 className="hero-title">{selectedAircraft.tail_number}</h1>
@@ -1840,6 +1871,7 @@ function Tracker() {
                 )}
               </section>
 
+</>}
               <section className="card">
                 <div className="section-header-row">
                   <div>
@@ -1849,7 +1881,7 @@ function Tracker() {
                     </p>
                   </div>
 
-                  <button
+                  <button id="ss-flight"
                     className="small-button"
                     onClick={() => {
                       const latestFlight = flightLogs[0];
@@ -2200,7 +2232,7 @@ function Tracker() {
                       </p>
                     </div>
 
-                    <button
+                    <button id="ss-report"
                       className="secondary-button"
                       onClick={() =>
                         setShowDiscrepancyForm(!showDiscrepancyForm)
@@ -3188,4 +3220,71 @@ function SkyBrand({moduleName="Maintenance"}){
 </svg>
     <span>Sky<b>Sensei</b><strong>{moduleName}</strong></span>
   </span>
+}
+
+function OwnerOverview({plane,status,issues,events,checks,manage,editable,setup,maintenance,classify,report,flightOpen,reportOpen}){
+  function jump(id,open){
+    const button=document.getElementById(id);
+    if(!button)return;
+    if(!open)button.click();
+    requestAnimationFrame(()=>button.closest("section")?.scrollIntoView({block:"start"}));
+  }
+  const tones={green:"#50dfa1",red:"#ff8282",yellow:"#ffd071",gray:"#c3d1e4"};
+  const priority={red:0,yellow:1,green:2};
+  const rows=events.map(e=>({...e,flag:classify(e,plane)})).sort((a,b)=>
+    priority[a.flag.color]-priority[b.flag.color] ||
+    (a.due_date||"9999").localeCompare(b.due_date||"9999") ||
+    (a.due_tach??Infinity)-(b.due_tach??Infinity));
+  const fmt=n=>Number(n)>0?Number(n).toLocaleString("en-US",{minimumFractionDigits:1,maximumFractionDigits:2}):"—";
+  return <div className="so">
+    <style>{`
+    .so{display:grid;grid-template-columns:1.2fr 1fr;gap:16px;margin-bottom:18px;font-variant-numeric:tabular-nums}
+    .so .card{padding:22px 24px;border-radius:20px;min-width:0;margin:0;overflow-wrap:anywhere}
+    .so .so-head{grid-column:1/-1;border-top:2px solid #4fa3ff;background:linear-gradient(112deg,#0b1b3b,#113460)}
+    .so-line,.so-row,.so-bar{display:flex;align-items:center;justify-content:space-between;gap:14px}
+    .so-line,.so-bar{flex-wrap:wrap}.so h1,.so h2,.so p{margin:0}.so h1{font-size:34px;letter-spacing:-1px}
+    .so h2{font-size:19px}.so p,.so small{font-size:14px;color:#bfd2e9;line-height:1.5;display:block}
+    .so p{margin-top:10px}.so .so-value{font-size:24px}.so .so-status{padding:7px 13px;border:1px solid;border-radius:24px;font-weight:bold}
+    .so-row,.so-bar{border-top:1px solid #ffffff21;padding-top:13px;margin-top:13px}
+    .so-row span:last-child{text-align:right}.so button{border-radius:10px;background:#142f51;color:#e5f3ff;border:1px solid #43658a;padding:10px 14px;cursor:pointer;font-weight:700;min-height:42px}
+    .so button:first-child{background:#155cc1;color:white}.so button:hover{border-color:#8acfff}
+    .so .so-actions{display:flex;gap:9px;flex-wrap:wrap}.so .so-full{grid-column:1/-1}
+    @media(max-width:760px){.so{grid-template-columns:1fr;gap:10px}.so .card{padding:17px}.so h1{font-size:28px}.so .so-value{font-size:20px}.so .so-actions{width:100%}.so button{flex:1}}
+    `}</style>
+    <section className="card so-head">
+      <div className="so-line">
+        <div><h1>{plane.tail_number}</h1><small>{plane.make} {plane.model}</small></div>
+        <div><small>Current tach</small><b className="so-value">{fmt(plane.current_tach)}</b></div>
+        <div><small>Airframe total time</small><b className="so-value">{fmt(plane.total_time)}</b></div>
+        <span className="so-status" style={{color:tones[status.color]}}>{status.label}</span>
+      </div>
+      <p>{status.message}{status.note && status.note!==status.message?" "+status.note:""}</p>
+      <div className="so-bar">
+        <div className="so-actions">
+          <button onClick={()=>jump("ss-flight",flightOpen)}>+ Add flight</button>
+          {report && <button onClick={()=>jump("ss-report",reportOpen)}>Report discrepancy</button>}
+          {editable && status.incomplete && <button onClick={setup}>Complete Aircraft Setup</button>}
+        </div>
+        <button onClick={manage}>Manage aircraft</button>
+      </div>
+    </section>
+    <section className="card">
+      <div className="so-line"><h2>Maintenance due</h2><button onClick={maintenance}>Full schedule →</button></div>
+      {checks.events!==plane.id?<p>Schedule not yet available.</p>:!rows.length?<p>No active items recorded.</p>:<>
+        {rows.slice(0,4).map(e=><div key={e.id} className="so-row">
+          <span><b>{e.item_name}</b><small>{[e.due_date,e.due_tach!=null?"Tach "+fmt(e.due_tach):null].filter(Boolean).join(" · ")||"Due values missing"}</small></span>
+          <span style={{color:tones[e.flag.color]}}>{e.flag.color==="green"?(e.due_date||e.due_tach?"Scheduled":"Check data"):e.flag.label}</span>
+        </div>)}
+        {rows.length>4 && <p>{rows.length-4} more in the full schedule</p>}
+      </>}
+    </section>
+    <section className="card"><h2>Engines · time since overhaul</h2>
+      {editable?<EngineReadings plane={plane}/>:<p>Maintenance access required.</p>}
+    </section>
+    <section className="card so-full"><h2>Open discrepancies{checks.issues===plane.id?" · "+issues.length:""}</h2>
+      {checks.issues!==plane.id?<p>Discrepancies not yet available.</p>:!issues.length?<p>None recorded.</p>:
+        [...issues].sort((a,b)=>Number(b.is_grounding||b.severity==="red")-Number(a.is_grounding||a.severity==="red")).map(i=>
+        <div key={i.id} className="so-row"><b>{i.title||i.description||"Untitled discrepancy"}</b><span style={{color:tones[i.is_grounding?"red":i.severity]}}>{i.is_grounding?"Grounding":i.severity||"Open"}</span></div>)}
+    </section>
+  </div>
 }
