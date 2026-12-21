@@ -3238,9 +3238,26 @@ function planFlag(e,tach,now,limits){
   return {rank,detail,label:["Overdue","Due now","Due soon","Plan maintenance","Missing data","Upcoming"][rank],color:["#ff8989","#ff8989","#ffad67","#ffdb68","#bdcde1","#72baff"][rank]};
 }
 
+function isoToday(now=new Date()){
+ return new Date(+now-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
+}
+function displayDate(value){
+ const d=new Date(value+"T00:00:00Z");
+ return Number.isFinite(+d)&&d.toISOString().slice(0,10)===value?d.toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric",timeZone:"UTC"}):null;
+}
+function appointment(e,today){
+ const a=e.ss_booking;
+ if(!a)return ["Not scheduled","#bbcce1"];
+ if(!displayDate(a.date))return ["Check appointment date","#ffad67"];
+ if(a.started)return ["In progress","#72baff"];
+ if(a.date<today)return ["Appointment passed · verify completion","#ffad67"];
+ if(e.due_date&&a.date>e.due_date)return ["Scheduled after deadline","#ff8989"];
+ return ["Scheduled","#72baff"];
+}
 function Booking({e,editable,reload}){
   const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const a=e.ss_booking;
+  const [label,tint]=appointment(e,isoToday());
   if(a===undefined)return <small>Booking unavailable</small>;
   async function save(value){
     setBusy(true);setError("");
@@ -3255,15 +3272,18 @@ function Booking({e,editable,reload}){
     finally{setBusy(false)}
   }
   return <div style={{marginTop:10}}>
-    <div className="so-line"><small>{a?[a.started?"In progress":"Scheduled",a.date,a.shop].filter(Boolean).join(" · "):"Not scheduled"}</small>
+    <div className="so-line"><small><b style={{color:tint}}>{label}</b>{a&&" · "+[displayDate(a.date),a.shop].filter(Boolean).join(" · ")}</small>
     {editable&&!open&&<button type="button" onClick={()=>setOpen(true)}>{a?"Edit appointment":"Schedule"}</button>}</div>
     {a?.date>e.due_date&&e.due_date&&<small style={{color:"#ff8989"}}>Appointment after due date</small>}
     {error&&<p role="alert">{error}</p>}
-    {open&&editable&&<form onSubmit={ev=>{ev.preventDefault();const f=Object.fromEntries(new FormData(ev.currentTarget));save({...f,started:!!f.started})}}>
+    {open&&editable&&<form onSubmit={ev=>{ev.preventDefault();const f=Object.fromEntries(new FormData(ev.currentTarget));if(!displayDate(f.date)||f.date<isoToday()&&f.date!==a?.date)return setError("Choose today or a future date.");
+      if(f.started&&f.date>isoToday())return setError("Enter the actual start date before marking work in progress.");
+      if(e.due_date&&f.date>e.due_date&&!window.confirm("This appointment is after the recorded deadline. Save anyway?"))return;
+      save({...f,started:!!f.started})}}>
       <p>Record a booking here after contacting the shop. No request will be sent.</p>
       <fieldset disabled={busy} style={{border:0,padding:0,minWidth:0}}>
       {[["date","Appointment date","date"],["shop","Facility","text"],["cost","Estimated cost ($)","number"],["duration","Expected downtime (days)","number"],["notes","Notes","text"]].map(([name,label,type])=>
-        <label key={name} style={{display:"block",margin:"10px 0"}}>{label}<input style={{display:"block",width:"100%",boxSizing:"border-box",padding:9,colorScheme:"dark"}} type={type} name={name} defaultValue={a?.[name]??""} required={name==="date"} min={type==="number"?0:undefined} step={type==="number"?"0.01":undefined} maxLength={700}/></label>)}
+        <label key={name} style={{display:"block",margin:"10px 0"}}>{label}<input style={{display:"block",width:"100%",boxSizing:"border-box",padding:9,colorScheme:"dark"}} type={type} name={name} defaultValue={a?.[name]??""} required={name==="date"} min={type==="date"?(!a||a.date>=isoToday()?isoToday():undefined):type==="number"?0:undefined} step={type==="number"?"0.01":undefined} maxLength={700}/></label>)}
       <label><input type="checkbox" name="started" defaultChecked={a?.started}/> Work in progress</label>
       <p>Record completed service in the full schedule.</p>
       <div className="so-actions"><button>Save appointment</button><button type="button" onClick={()=>setOpen(false)}>Cancel</button>
@@ -3290,6 +3310,12 @@ function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable
     a.flag.rank-b.flag.rank ||
     (a.due_date||"9999").localeCompare(b.due_date||"9999") ||
     (a.due_tach??Infinity)-(b.due_tach??Infinity));
+  const [engineNote,setEngineNote]=useState("Checking engine records");
+  const gaps=[status.note,editable?engineNote:"Engine data not checked",rows.some(e=>e.flag.rank===4||e.flag.detail.includes("Missing data"))?"Review maintenance data":""].filter(Boolean);
+  const urgent=rows.some(e=>e.flag.rank<=1);
+  const caution=rows.some(e=>e.flag.rank===2);
+  const tone=urgent||status.color==="red"?"red":caution||status.color==="yellow"?"yellow":gaps.length?"gray":status.color;
+  const badge=urgent?"Maintenance due":tone==="gray"?"Check records":tone==="green"?"No active alerts":"Review alerts";
   const fmt=n=>Number(n)>0?Number(n).toLocaleString("en-US",{minimumFractionDigits:1,maximumFractionDigits:2}):"—";
   return <div className="so">
     <style>{`
@@ -3311,9 +3337,10 @@ function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable
         <div><h1>{plane.tail_number}</h1><small>{plane.make} {plane.model}</small></div>
         <div><small>Current tach</small><b className="so-value">{fmt(plane.current_tach)}</b></div>
         <div><small>Airframe total time</small><b className="so-value">{fmt(plane.total_time)}</b></div>
-        <span className="so-status" style={{color:tones[status.color]}}>{status.label}</span>
+        <span className="so-status" style={{color:tones[tone]}}>{badge}</span>
       </div>
-      <p>{status.message}{status.note && status.note!==status.message?" "+status.note:""}</p>
+      <p>{["red","yellow"].includes(status.color)?status.message:urgent?"Check due items below.":caution?"Maintenance due soon.":"Recorded items · "+issues.length+" open discrepancies"}</p>
+      <small style={{marginTop:8}}>Data check · {gaps.join(" · ")||"Basic fields populated"}</small>
       <div className="so-bar">
         <div className="so-actions">
           <button onClick={()=>jump("ss-flight",flightOpen)}>+ Add flight</button>
@@ -3334,13 +3361,13 @@ function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable
       <button>Save thresholds</button></form></details>
       {checks.events!==plane.id?<p>Schedule not yet available.</p>:!rows.length?<p>No active items recorded.</p>:rows.map(e=>
         <article key={e.id} style={{borderTop:"1px solid #ffffff23",marginTop:15,paddingTop:15}}>
-          <div className="so-line"><b>{e.item_name.replace(/ · [a-f0-9]{6}$/i,"").replace(/ · (left|right) · /i,(_,side)=>" · "+side[0].toUpperCase()+side.slice(1)+" · ")}</b><strong style={{color:e.flag.color}}>{e.flag.label}</strong></div>
+          <div className="so-line"><b>{e.item_name.replace(/ · [a-f0-9]{6}$/i,"").replace(/ · (left|right) · /i,(_,side)=>" · "+side[0].toUpperCase()+side.slice(1)+" · ")}</b><strong style={{color:e.flag.color}}>{e.flag.rank===3&&e.ss_booking?"Planning window":e.flag.label}</strong></div>
           {e.flag.detail.map(line=><small key={line}>{line}</small>)}
           <Booking e={e} editable={editable} reload={reload}/>
         </article>)}
     </section>
     <section className="card"><h2>Engines · time since overhaul</h2>
-      {editable?<EngineReadings plane={plane}/>:<p>Maintenance access required.</p>}
+      {editable?<EngineReadings plane={plane} report={setEngineNote}/>:<p>Maintenance access required.</p>}
     </section>
     <section className="card so-full"><h2>Open discrepancies{checks.issues===plane.id?" · "+issues.length:""}</h2>
       {checks.issues!==plane.id?<p>Discrepancies not yet available.</p>:!issues.length?<p>None recorded.</p>:
