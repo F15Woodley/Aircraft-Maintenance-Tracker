@@ -43,7 +43,9 @@ function Tracker() {
   const [uploadingDocument, setUploadingDocument] = useState(false);
   const [showDiscrepancyForm, setShowDiscrepancyForm] = useState(false);
   const [showMaintenanceForm, setShowMaintenanceForm] = useState(false);
-  const [showAircraftForm, setShowAircraftForm] = useState(false);
+  const [aircraftMode, setAircraftMode] = useState(null);
+  const showAircraftForm = aircraftMode?.kind === "add";
+  const editingAircraftId = aircraftMode?.kind === "edit" ? aircraftMode.id : null;
   const [flightLogs, setFlightLogs] = useState([]);
   const [showFlightForm, setShowFlightForm] = useState(false);
   const [savingFlight, setSavingFlight] = useState(false);
@@ -116,7 +118,7 @@ function Tracker() {
     notes: "",
   });
 
-  const [editingAircraftId, setEditingAircraftId] = useState(null);
+
 
   const [editAircraftForm, setEditAircraftForm] = useState({
     tail_number: "",
@@ -517,10 +519,27 @@ function Tracker() {
     loadFlightLogs(plane.id);
   }
 
-  function startEditAircraft(plane) {
-    setEditingAircraftId(plane.id);
+  function toggleAddAircraft() {
+    if (showAircraftForm) {
+      setAircraftMode(null);
+      setForm({tail_number:"",make:"",model:"",serial_number:"",current_tach:"",total_time:"",flightaware_url:""});
+      return;
+    }
+    if (!canLeaveAircraftEdit()) return;
+    setAircraftMode({kind:"add"});
+  }
 
-    setEditAircraftForm({
+  function canLeaveAircraftEdit() {
+    return !editingAircraftId || aircraftMode.original === JSON.stringify(editAircraftForm)
+      || window.confirm("Discard unsaved aircraft changes?");
+  }
+
+  function startEditAircraft(plane) {
+    if (editingAircraftId === plane.id || !canLeaveAircraftEdit()) return;
+    if (showAircraftForm && Object.values(form).some(Boolean) &&
+        !window.confirm("Discard the new aircraft draft and edit " + plane.tail_number + "?")) return;
+    if (showAircraftForm) toggleAddAircraft();
+    const draft = {
       ss_config: plane.ss_config, originalConfig: !!plane.ss_config,
       tail_number: plane.tail_number || "",
       make: plane.make || "",
@@ -529,11 +548,13 @@ function Tracker() {
       current_tach: plane.current_tach || "",
       total_time: plane.total_time || "",
       flightaware_url: plane.flightaware_url || "",
-    });
+    };
+    setEditAircraftForm(draft);
+    setAircraftMode({kind:"edit",id:plane.id,original:JSON.stringify(draft)});
   }
 
   function cancelEditAircraft() {
-    setEditingAircraftId(null);
+    setAircraftMode(null);
 
     setEditAircraftForm({
       tail_number: "",
@@ -608,7 +629,7 @@ function Tracker() {
     });
 
     loadAircraft(company.id);
-    setShowAircraftForm(false);
+    setAircraftMode(null);
   }
 
   async function deleteAircraft() {
@@ -1239,7 +1260,7 @@ function Tracker() {
                       setSetupTarget(null);
                       if (activeView!=="fleet") loadAircraft(company.id);
                       if (!aircraft.length) {
-                        setActiveView("fleet"); setShowAircraftForm(true);
+                        setActiveView("fleet"); if (!showAircraftForm) toggleAddAircraft();
                         requestAnimationFrame(()=>document.querySelector("#owner-setup input")?.focus());
                       } else setActiveView(activeView==="fleet"?"maintenance":"fleet");
                     }}>{!aircraft.length?"Add your first aircraft":activeView==="fleet"?"View maintenance":"My Aircraft"}</button>
@@ -1357,7 +1378,7 @@ function Tracker() {
 
                       <button
                         className="secondary-button"
-                        onClick={() => setShowAircraftForm(!showAircraftForm)}
+                        onClick={toggleAddAircraft}
                       >
                         {showAircraftForm ? "Cancel" : "＋ Add Aircraft"}
                       </button>
@@ -3462,7 +3483,7 @@ function AircraftLibrary({form:f,setForm:set}){
         </select></label>)}
     </div>
     <label style={{display:"block",marginTop:14}}><input type="checkbox" style={{width:"auto"}} checked={!!saved?.confirmed} onChange={ev=>change(values,ev.target.checked)}/> I confirm the entered equipment matches this aircraft.</label>
-    {!saved?.confirmed && f.ss_config && !f.originalConfig && <button type="button" onClick={()=>set({...f,ss_config:null})}>Skip configuration</button>}
+    {!saved?.confirmed && f.ss_config && !f.originalConfig && <button type="button" className="secondary-button" style={{display:"block",width:"auto",margin:"10px 0"}} onClick={()=>set({...f,ss_config:null})}>Skip configuration</button>}
     <small>Optional. Saving does not create or change service records or inspection intervals.</small>
   </section>
 }
