@@ -540,6 +540,9 @@ function Tracker() {
         !window.confirm("Discard the new aircraft draft and edit " + plane.tail_number + "?")) return;
     if (showAircraftForm) toggleAddAircraft();
     const draft = {
+      mode:plane.ss_config?.meterMode||"Tach",hobbs:plane.ss_config?.hobbs??"",
+      priorHobbs:plane.ss_config?.hobbs??null,priorTach:plane.current_tach??null,
+      rules:Object.fromEntries(Object.entries(plane.ss_config?.references||{}).map(([k,n])=>[k,n.rule||{}])),
       quick:Object.fromEntries(Object.entries(plane.ss_config?.references||{}).map(([k,n])=>[k,n.date])),
       ss_config: plane.ss_config?.confirmed?plane.ss_config:null, originalConfig: !!plane.ss_config?.confirmed,
       tail_number: plane.tail_number || "",
@@ -580,7 +583,7 @@ function Tracker() {
         make: editAircraftForm.make.trim(),
         model: editAircraftForm.model.trim(),
         serial_number: editAircraftForm.serial_number.trim().toUpperCase(),
-        current_tach: quickMeter(editAircraftForm.current_tach),
+        current_tach: meterMode(editAircraftForm)==="Hobbs"?editAircraftForm.priorTach:quickMeter(editAircraftForm.current_tach),
         total_time: quickMeter(editAircraftForm.total_time),
         flightaware_url: editAircraftForm.flightaware_url.trim(),
       })
@@ -614,7 +617,7 @@ function Tracker() {
       make: form.make.trim(),
       model: form.model.trim(),
       serial_number: form.serial_number.trim().toUpperCase(),
-      current_tach: quickMeter(form.current_tach),
+      current_tach: meterMode(form)==="Hobbs"?null:quickMeter(form.current_tach),
       total_time: quickMeter(form.total_time),
       flightaware_url: form.flightaware_url.trim(),
     }).select("*").single();
@@ -1344,9 +1347,9 @@ function Tracker() {
 
                             <div className="metrics">
                               <div>
-                                <div className="metric-label">Current Tach</div>
+                                <div className="metric-label">{hoursLabel(plane)}</div>
                                 <div className="metric-value">
-                                  {plane.current_tach ?? "—"}
+                                  {hoursText(plane)}
                                 </div>
                               </div>
                               <div>
@@ -1453,28 +1456,6 @@ function Tracker() {
                           />
                           <input
                             className="input"
-                            placeholder="Current Tach"
-                            value={editAircraftForm.current_tach}
-                            onChange={(e) =>
-                              setEditAircraftForm({
-                                ...editAircraftForm,
-                                current_tach: e.target.value,
-                              })
-                            }
-                          />
-                          <input
-                            className="input"
-                            placeholder="Total Time"
-                            value={editAircraftForm.total_time}
-                            onChange={(e) =>
-                              setEditAircraftForm({
-                                ...editAircraftForm,
-                                total_time: e.target.value,
-                              })
-                            }
-                          />
-                          <input
-                            className="input"
                             placeholder="FlightAware URL"
                             value={editAircraftForm.flightaware_url}
                             onChange={(e) =>
@@ -1485,8 +1466,9 @@ function Tracker() {
                             }
                           />
                         </div>
+                        <h3>Aircraft hours</h3><Hours f={editAircraftForm} set={setEditAircraftForm}/>
                         <AircraftLibrary form={editAircraftForm} setForm={setEditAircraftForm}/>
-                        <details><summary>Edit reference dates</summary><QuickDates f={editAircraftForm} set={setEditAircraftForm}/></details>
+                        <details><summary>Edit maintenance dates and intervals</summary><QuickDates f={editAircraftForm} set={setEditAircraftForm}/></details>
 
                         <div className="flight-form-actions">
                           <button
@@ -1560,9 +1542,9 @@ function Tracker() {
 
                         <div className="metrics">
                           <div>
-                            <div className="metric-label">Current Tach</div>
+                            <div className="metric-label">{hoursLabel(plane)}</div>
                             <div className="metric-value">
-                              {plane.current_tach ?? "—"}
+                              {hoursText(plane)}
                             </div>
                           </div>
 
@@ -1625,9 +1607,9 @@ function Tracker() {
                   </style>
                   <div className="maintenance-summary-grid">
                     <div className="summary-tile">
-                      <div className="metric-label">Current Tach</div>
+                      <div className="metric-label">{hoursLabel(selectedAircraft)}</div>
                       <div className="metric-value">
-                        {selectedAircraft.current_tach ?? "—"}
+                        {hoursText(selectedAircraft)}
                       </div>
                     </div>
 
@@ -1691,6 +1673,7 @@ function Tracker() {
           ) : (
             <>
               {canManageMaintenance()&&<QuickSummary plane={selectedAircraft} setup={()=>startSetup(selectedAircraft)}/>}
+              {!single&&<Estimates plane={selectedAircraft}/>}
               {single ? <OwnerOverview reload={loadMaintenanceEvents} key={selectedAircraft.id} plane={selectedAircraft}
                 status={aircraftStatus} issues={discrepancies} events={maintenanceEvents}
                 checks={checks} manage={manageAircraft} editable={canManageMaintenance()}
@@ -1707,9 +1690,9 @@ function Tracker() {
 
                   <div className="metrics dashboard-metrics">
                     <div>
-                      <div className="metric-label">Current Tach</div>
+                      <div className="metric-label">{hoursLabel(selectedAircraft)}</div>
                       <div className="metric-value">
-                        {selectedAircraft.current_tach ?? "—"}
+                        {hoursText(selectedAircraft)}
                       </div>
                     </div>
                     <div>
@@ -3320,7 +3303,7 @@ function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable
     <section className="card so-head">
       <div className="so-line">
         <div><h1>{plane.tail_number}</h1><small>{plane.make} {plane.model}</small></div>
-        <div><small>Current tach</small><b className="so-value">{fmt(plane.current_tach)}</b></div>
+        <div><small>{hoursLabel(plane)}</small><b className="so-value">{hoursText(plane,fmt)}</b></div>
         <div><small>Airframe total time</small><b className="so-value">{fmt(plane.total_time)}</b></div>
         <span className="so-status" style={{color:tones[tone]}}>{badge}</span>
       </div>
@@ -3337,6 +3320,7 @@ function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable
     </section>
     <section className="card">
       <div className="so-line"><h2>Maintenance planner</h2><button onClick={maintenance}>Full schedule →</button></div>
+      <Estimates plane={plane}/>
       <details style={{marginTop:14}}><summary style={{cursor:"pointer"}}>Planning alerts · {limits[0]} days / {limits[1]} hrs</summary>
       <p>Either limit triggers an alert. These settings apply to this dashboard on this device only.</p>
       <form onSubmit={ev=>{ev.preventDefault();const v=Array.from(new FormData(ev.currentTarget).values(),Number);
@@ -3427,17 +3411,23 @@ function AircraftLibrary({form:f,setForm:set}){
     </div>
     <label style={{display:"block",marginTop:14}}><input type="checkbox" style={{width:"auto"}} checked={!!saved?.confirmed} onChange={ev=>change(values,ev.target.checked)}/> I confirm the entered equipment matches this aircraft.</label>
     {!saved?.confirmed && f.ss_config && !f.originalConfig && <button type="button" className="secondary-button" style={{display:"block",width:"auto",margin:"10px 0"}} onClick={()=>set({...f,ss_config:null})}>Skip configuration</button>}
-    <small>Optional. Saving does not create or change service records or inspection intervals.</small>
+    <small>Optional. You can confirm equipment later.</small>
   </section>
 }
 function ssPayload(f){
   const config=ssSaved(f);
   const references=quickNotes(f);
-  return {ss_config:config?.confirmed?{...config,references}:Object.keys(references).length?{references}:null};
+  const mode=meterMode(f);
+  return {ss_config:{...(config?.confirmed?config:{}),references,meterMode:mode,hobbs:mode==="Tach"?(f.priorHobbs??null):quickMeter(f.hobbs)}};
 }
 function ssCanSave(f){
-  if([f.current_tach,f.total_time].some(x=>Number.isNaN(quickMeter(x)))){alert("Enter nonnegative readings or leave blank.");return false;}
+  if([f.hobbs,f.current_tach,f.total_time].some(x=>Number.isNaN(quickMeter(x)))){alert("Enter nonnegative readings or leave blank.");return false;}
   const notes=quickNotes(f);
+  for(const n of Object.values(notes)){
+    const r=n.rule||{},m=quickMeter(r.months),b=quickMeter(r.base),h=quickMeter(r.interval);
+    if(m!=null&&(!Number.isInteger(m)||m<1||m>600)){alert("Enter a whole month interval from 1 to 600 or leave blank.");return false;}
+    if((b!=null||h!=null)&&!(b!=null&&b>=0&&h>0&&Number.isFinite(b+h))){alert("Enter both the reading at service and a positive hour interval, or leave both blank.");return false;}
+  }
   if(Object.keys(f.quick||{}).some(k=>f.quick[k]&&!notes[k])){
     if(!window.confirm("The configuration changed. Remove service dates that no longer match?"))return false;
   }
@@ -3465,20 +3455,80 @@ function quickNotes(f){
   const result={};
   for(const [key,label] of quickKeys(f)){
     const date=f.quick?.[key];
-    if(date)result[key]={label,date};
+    if(date)result[key]={label,date,rule:f.rules?.[key]||{}};
   }
   return result;
 }
+function meterMode(f){return f.mode||"Tach"}
+function Hours({f,set}){
+  const mode=meterMode(f);
+  const input=(key,label)=><label>{label}<input className="input" type="number" step="any" min="0" placeholder="Hours" value={f[key]??""} onChange={e=>set({...f,[key]:e.target.value})}/></label>;
+  return <div className="form-grid">
+    <label>Meter<select className="input" value={mode} onChange={e=>set({...f,mode:e.target.value})}>
+      {["Tach","Hobbs","Both"].map(x=><option key={x}>{x}</option>)}</select></label>
+    {mode!=="Hobbs"&&input("current_tach","Tach hours")}
+    {mode!=="Tach"&&input("hobbs","Hobbs hours")}
+    {input("total_time","Airframe total time")}
+    {f.originalConfig!==undefined&&mode!=="Both"&&<small>Changing the display keeps the other meter’s stored reading.</small>}
+  </div>
+}
+function hoursLabel(p){
+ const mode=p.ss_config?.meterMode||"Tach";
+ return mode==="Both"?"Tach / Hobbs":mode;
+}
+function hoursText(p,fmt=x=>x??"—"){
+ const mode=hoursLabel(p),t=fmt(p.current_tach),h=fmt(p.ss_config?.hobbs);
+ return mode==="Tach"?t:mode==="Hobbs"?h:t+" / "+h;
+}
+function forecast(key,date,rule={}){
+ if(!date||!displayDate(date))return "";
+ const [y,m,d]=date.split("-").map(Number);
+ const annual=key==="annual";
+ const months=annual?12:Number(rule.months);
+ const out=[];
+ if(Number.isInteger(months)&&months>0&&months<=600){
+   const end=new Date(Date.UTC(y,m-1+months+1,0));
+   if(!annual)end.setUTCDate(Math.min(d,end.getUTCDate()));
+   out.push("Due "+displayDate(end.toISOString().slice(0,10)));
+ }
+ const base=quickMeter(rule.base),interval=quickMeter(rule.interval);
+ if(!annual&&base!=null&&base>=0&&interval>0&&Number.isFinite(base+interval))
+   out.push((rule.basis||"Tach")+" due at "+Number((base+interval).toFixed(2))+" h");
+ return out.join(" · ") || "Enter an interval to calculate a target.";
+}
 function QuickDates({f,set}){
-  const keys=quickKeys(f);
-  return <>
-    <h3>Recent maintenance · optional</h3>
-    <p>Enter dates from your records. These notes won’t set due dates or mark work complete.</p>
-    <div className="form-grid">{keys.map(([key,label])=><label key={key}>{label}
-      <input className="input" type="date" max={isoToday()} value={f.quick?.[key]||""}
-        onChange={e=>set({...f,quick:{...f.quick,[key]:e.target.value}})}/>
-    </label>)}</div>
-  </>;
+ return <section style={{marginBlock:20}}>
+  <h3>Recent maintenance</h3>
+  <p>You can enter these details now or later. Use your maintenance records to check the suggested due dates.</p>
+  {quickKeys(f).map(([key,label])=>{
+    const date=f.quick?.[key]||"", rule=f.rules?.[key]||{};
+    const basis=rule.basis||(meterMode(f)==="Hobbs"?"Hobbs":"Tach");
+    const update=patch=>set({...f,rules:{...f.rules,[key]:{...rule,basis,...patch}}});
+    const number=(k,name)=><label>{name}<input className="input" type="number" min="0" step="any" value={rule[k]??""} onChange={e=>update({[k]:e.target.value})}/></label>;
+    return <div key={key} style={{paddingBlock:10}}>
+      <div className="form-grid"><label>{key==="annual"?label:"Last "+label.toLowerCase()}
+        <input className="input" type="date" max={isoToday()} value={date} onChange={e=>set({...f,quick:{...f.quick,[key]:e.target.value}})}/></label>
+      {date&&key!=="annual"&&<>
+        {number("months","Calendar interval (months)")}
+        <label>Service meter<select className="input" value={basis} onChange={e=>update({basis:e.target.value,base:""})}><option>Tach</option><option>Hobbs</option></select></label>
+        {number("base",basis+" at service")}{number("interval","Service interval (hours)")}
+      </>}</div>
+      {date&&<p style={{color:"#8bcfff"}}>Estimate · {forecast(key,date,{...rule,basis})}
+        {key==="annual"&&" · If the U.S. 12-calendar-month annual rule applies."}</p>}
+    </div>
+  })}
+  <small>Estimates appear on your dashboard. Review them against the active schedule before setting alerts.</small>
+ </section>
+}
+function Estimates({plane}){
+ const refs=plane.ss_config?.references||{};
+ if(!Object.keys(refs).length)return null;
+ return <details open style={{marginBlock:16,padding:12,border:"1px solid #375475",borderRadius:12}}>
+   <summary>Estimated due dates · from setup</summary>
+   {Object.entries(refs).map(([k,n])=><p key={k}>{n.label} · {forecast(k,n.date,n.rule)}
+   {k==="annual"&&" (U.S. annual rule only)"}</p>)}
+   <small>Based on setup entries only. These estimates do not update with logged work or change active alerts.</small>
+ </details>
 }
 function QuickAdd({form:f,setForm:set,save,busy}){
   const [step,go]=useState(0);
@@ -3487,13 +3537,13 @@ function QuickAdd({form:f,setForm:set,save,busy}){
       value={f[k]} onChange={e=>set({...f,[k]:e.target.value})}/>
   </label>;
   return <fieldset disabled={busy} style={{border:0,minWidth:0,padding:0,margin:0}}>
-    <h3>{step?"Add what you know":"Add an aircraft"}</h3>
+    <h3>{step?"Aircraft hours":"Add an aircraft"}</h3>
     {!step?<><div className="form-grid">{field("tail_number","Tail number")}{field("make","Make")}{field("model","Model")}</div>
       {f.model.trim()&&<AircraftLibrary form={f} setForm={set}/>}
       <p>Save now to open your dashboard, or add readings and service dates first.</p>
     </>:<>
       <p>{f.tail_number} · {f.make} {f.model}</p>
-      <div className="form-grid">{field("current_tach","Current tach",true)}{field("total_time","Airframe total time",true)}</div>
+      <Hours f={f} set={set}/>
       <QuickDates f={f} set={set}/>
       <details style={{margin:"16px 0"}}><summary>Serial number and FlightAware link</summary>
       <div className="form-grid">{field("serial_number","Airframe serial number")}{field("flightaware_url","FlightAware URL")}</div></details>
@@ -3501,7 +3551,7 @@ function QuickAdd({form:f,setForm:set,save,busy}){
     <div className="flight-form-actions">
       <button type="button" className="primary-button" onClick={()=>save(f)}>{busy?"Saving…":step?"Save and continue":"Save and go to dashboard"}</button>
       <button type="button" className="secondary-button" onClick={()=>{if(step||quickIdentity(f))go(step?0:1)}}>{step?"Back":"Add optional details"}</button>
-      {!!step&&<button type="button" className="secondary-button" onClick={()=>{if(![f.current_tach,f.total_time,f.serial_number,f.flightaware_url,...Object.values(f.quick||{})].some(Boolean)||window.confirm("Skip the optional details you entered?"))save({...f,quick:{},current_tach:"",total_time:"",serial_number:"",flightaware_url:""})}}>I’ll do this later</button>}
+      {!!step&&<button type="button" className="secondary-button" onClick={()=>{if(![f.hobbs,f.current_tach,f.total_time,f.serial_number,f.flightaware_url,...Object.values(f.quick||{})].some(Boolean)||window.confirm("Skip the optional details you entered?"))save({...f,quick:{},rules:{},hobbs:"",current_tach:"",total_time:"",serial_number:"",flightaware_url:""})}}>I’ll do this later</button>}
     </div>
   </fieldset>
 }
@@ -3521,9 +3571,9 @@ function QuickSummary({plane,setup}){
   if(v.gear==="Retractable")topics.push("Retractable gear");
   if(v.pressure==="Yes")topics.push("Pressurization");
   return <details className="card" style={{marginBottom:14,padding:18}}>
-    <summary style={{cursor:"pointer"}}>Maintenance setup{notes.length?" · Reference dates":""}</summary>
+    <summary style={{cursor:"pointer"}}>Maintenance setup{notes.length?" · Service dates":""}</summary>
     {notes.map(n=><p key={n.label}>{n.label}: {displayDate(n.date)}</p>)}
-    {!!notes.length&&<small>Reference only. Edit dates in aircraft details. They don’t update your schedule.</small>}
+    {!!notes.length&&<small>Edit maintenance dates and intervals in aircraft details.</small>}
     <p>Review as applicable: {topics.join(" · ")}.</p>
     <button className="secondary-button" onClick={setup}>Review maintenance plan</button>
   </details>
