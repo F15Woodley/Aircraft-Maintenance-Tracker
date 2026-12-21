@@ -540,13 +540,14 @@ function Tracker() {
         !window.confirm("Discard the new aircraft draft and edit " + plane.tail_number + "?")) return;
     if (showAircraftForm) toggleAddAircraft();
     const draft = {
-      ss_config: plane.ss_config, originalConfig: !!plane.ss_config,
+      quick:Object.fromEntries(Object.entries(plane.ss_config?.references||{}).map(([k,n])=>[k,n.date])),
+      ss_config: plane.ss_config?.confirmed?plane.ss_config:null, originalConfig: !!plane.ss_config?.confirmed,
       tail_number: plane.tail_number || "",
       make: plane.make || "",
       model: plane.model || "",
       serial_number: plane.serial_number || "",
-      current_tach: plane.current_tach || "",
-      total_time: plane.total_time || "",
+      current_tach: plane.current_tach ?? "",
+      total_time: plane.total_time ?? "",
       flightaware_url: plane.flightaware_url || "",
     };
     setEditAircraftForm(draft);
@@ -579,8 +580,8 @@ function Tracker() {
         make: editAircraftForm.make.trim(),
         model: editAircraftForm.model.trim(),
         serial_number: editAircraftForm.serial_number.trim().toUpperCase(),
-        current_tach: Number(editAircraftForm.current_tach || 0),
-        total_time: Number(editAircraftForm.total_time || 0),
+        current_tach: quickMeter(editAircraftForm.current_tach),
+        total_time: quickMeter(editAircraftForm.total_time),
         flightaware_url: editAircraftForm.flightaware_url.trim(),
       })
       .eq("id", editingAircraftId);
@@ -594,24 +595,29 @@ function Tracker() {
     loadAircraft(company.id);
   }
 
-  async function addAircraft() {
+  const [adding,setAdding]=useState(false);
+  async function addAircraft(form) {
+    if(adding||!quickIdentity(form))return;
+    if(aircraft.some(p=>p.tail_number?.trim().toUpperCase()===form.tail_number.trim().toUpperCase()))return alert("This aircraft is already listed. Use Edit instead.");
     if (!ssCanSave(form)) return;
     if (!company?.id) {
       alert("Company is still loading. Try again in a moment.");
       return;
     }
 
-    const { error } = await supabase.from("aircraft").insert({
+    setAdding(true);
+    try {
+    const { data:created,error } = await supabase.from("aircraft").insert({
       company_id: company.id,
       ...ssPayload(form),
         tail_number: form.tail_number.trim().toUpperCase(),
       make: form.make.trim(),
       model: form.model.trim(),
       serial_number: form.serial_number.trim().toUpperCase(),
-      current_tach: Number(form.current_tach || 0),
-      total_time: Number(form.total_time || 0),
+      current_tach: quickMeter(form.current_tach),
+      total_time: quickMeter(form.total_time),
       flightaware_url: form.flightaware_url.trim(),
-    });
+    }).select("*").single();
 
     if (error) {
       alert(error.message);
@@ -628,8 +634,14 @@ function Tracker() {
       flightaware_url: "",
     });
 
-    loadAircraft(company.id);
     setAircraftMode(null);
+    setAircraft(old=>[...old.filter(p=>p.id!==created.id),created]);
+    setActiveView("fleet");
+    openAircraftDashboard(created);
+    window.scrollTo(0,0);
+    loadAircraft(company.id);
+    } catch { alert("Could not verify save. Refresh My Aircraft before retrying."); }
+    finally {setAdding(false)}
   }
 
   async function deleteAircraft() {
@@ -776,7 +788,7 @@ function Tracker() {
   }
 
   function getMaintenanceStatus(item, plane=selectedAircraft) {
-    const currentTach = Number(plane?.current_tach || 0);
+    const currentTach = plane?.current_tach==null?NaN:Number(plane.current_tach);
 
     if (item.due_tach && currentTach > Number(item.due_tach)) {
       return {
@@ -1023,8 +1035,8 @@ function Tracker() {
     const updatedTach = tachIn !== null ? tachIn : null;
 
     const updatedTotalTime =
-      calculatedFlightTime !== null
-        ? Number(selectedAircraft.total_time || 0) +
+      calculatedFlightTime !== null && selectedAircraft.total_time != null
+        ? Number(selectedAircraft.total_time) +
           Number(calculatedFlightTime)
         : selectedAircraft.total_time;
 
@@ -1249,7 +1261,7 @@ function Tracker() {
                     <h1 className="hero-title">{activeView==="fleet" ? "My Aircraft" : "Maintenance"}</h1>
                     <p className="hero-text">{aircraft.length
                       ? "Open an aircraft to log flights and report discrepancies. Use Maintenance for inspections and service history."
-                      : "Start with your aircraft’s registration, make, model and current meter readings."}</p>
+                      : "Start with your aircraft’s registration, make and model. Meter readings are optional."}</p>
                   </div>
                   <div className="card" style={{textAlign:"center"}}>
                     <div className="stat-number">{aircraft.length}</div>
@@ -1334,20 +1346,20 @@ function Tracker() {
                               <div>
                                 <div className="metric-label">Current Tach</div>
                                 <div className="metric-value">
-                                  {plane.current_tach || 0}
+                                  {plane.current_tach ?? "—"}
                                 </div>
                               </div>
                               <div>
                                 <div className="metric-label">Total Time</div>
                                 <div className="metric-value">
-                                  {plane.total_time || 0}
+                                  {plane.total_time ?? "—"}
                                 </div>
                               </div>
                             </div>
 
                             <button
                               className="small-button edit-button"
-                              onClick={() => startEditAircraft(plane)}
+                              disabled={adding} onClick={() => startEditAircraft(plane)}
                             >
                               Edit
                             </button>
@@ -1378,7 +1390,7 @@ function Tracker() {
 
                       <button
                         className="secondary-button"
-                        onClick={toggleAddAircraft}
+                        disabled={adding} onClick={toggleAddAircraft}
                       >
                         {showAircraftForm ? "Cancel" : "＋ Add Aircraft"}
                       </button>
@@ -1386,78 +1398,7 @@ function Tracker() {
 
                     {showAircraftForm && (
                       <div id="owner-setup" className="collapsible-form">
-                        <div className="form-grid">
-                          <input
-                            className="input"
-                            placeholder="Tail Number"
-                            value={form.tail_number}
-                            onChange={(e) =>
-                              setForm({ ...form, tail_number: e.target.value })
-                            }
-                          />
-                          <input
-                            className="input"
-                            placeholder="Make"
-                            value={form.make}
-                            onChange={(e) =>
-                              setForm({ ...form, make: e.target.value })
-                            }
-                          />
-                          <input
-                            className="input"
-                            placeholder="Model"
-                            value={form.model}
-                            onChange={(e) =>
-                              setForm({ ...form, model: e.target.value })
-                            }
-                          />
-                          <input
-                            className="input"
-                            placeholder="Airframe Serial Number"
-                            value={form.serial_number}
-                            onChange={(e) =>
-                              setForm({
-                                ...form,
-                                serial_number: e.target.value,
-                              })
-                            }
-                          />
-                          <input
-                            className="input"
-                            placeholder="Current Tach"
-                            value={form.current_tach}
-                            onChange={(e) =>
-                              setForm({ ...form, current_tach: e.target.value })
-                            }
-                          />
-                          <input
-                            className="input"
-                            placeholder="Total Time"
-                            value={form.total_time}
-                            onChange={(e) =>
-                              setForm({ ...form, total_time: e.target.value })
-                            }
-                          />
-                          <input
-                            className="input"
-                            placeholder="FlightAware URL"
-                            value={form.flightaware_url}
-                            onChange={(e) =>
-                              setForm({
-                                ...form,
-                                flightaware_url: e.target.value,
-                              })
-                            }
-                          />
-                        </div>
-                        <AircraftLibrary form={form} setForm={setForm}/>
-
-                        <button
-                          className="primary-button"
-                          onClick={addAircraft}
-                        >
-                          Add Aircraft
-                        </button>
+                        <QuickAdd form={form} setForm={setForm} save={addAircraft} busy={adding}/>
                       </div>
                     )}
 
@@ -1545,6 +1486,7 @@ function Tracker() {
                           />
                         </div>
                         <AircraftLibrary form={editAircraftForm} setForm={setEditAircraftForm}/>
+                        <details><summary>Edit reference dates</summary><QuickDates f={editAircraftForm} set={setEditAircraftForm}/></details>
 
                         <div className="flight-form-actions">
                           <button
@@ -1620,14 +1562,14 @@ function Tracker() {
                           <div>
                             <div className="metric-label">Current Tach</div>
                             <div className="metric-value">
-                              {plane.current_tach || 0}
+                              {plane.current_tach ?? "—"}
                             </div>
                           </div>
 
                           <div>
                             <div className="metric-label">Total Time</div>
                             <div className="metric-value">
-                              {plane.total_time || 0}
+                              {plane.total_time ?? "—"}
                             </div>
                           </div>
                         </div>
@@ -1685,14 +1627,14 @@ function Tracker() {
                     <div className="summary-tile">
                       <div className="metric-label">Current Tach</div>
                       <div className="metric-value">
-                        {selectedAircraft.current_tach || 0}
+                        {selectedAircraft.current_tach ?? "—"}
                       </div>
                     </div>
 
                     <div className="summary-tile">
                       <div className="metric-label">Airframe Total Time</div>
                       <div className="metric-value">
-                        {selectedAircraft.total_time || 0}
+                        {selectedAircraft.total_time ?? "—"}
                       </div>
                     </div>
 
@@ -1748,6 +1690,7 @@ function Tracker() {
             </>
           ) : (
             <>
+              {canManageMaintenance()&&<QuickSummary plane={selectedAircraft} setup={()=>startSetup(selectedAircraft)}/>}
               {single ? <OwnerOverview reload={loadMaintenanceEvents} key={selectedAircraft.id} plane={selectedAircraft}
                 status={aircraftStatus} issues={discrepancies} events={maintenanceEvents}
                 checks={checks} manage={manageAircraft} editable={canManageMaintenance()}
@@ -1766,13 +1709,13 @@ function Tracker() {
                     <div>
                       <div className="metric-label">Current Tach</div>
                       <div className="metric-value">
-                        {selectedAircraft.current_tach || 0}
+                        {selectedAircraft.current_tach ?? "—"}
                       </div>
                     </div>
                     <div>
                       <div className="metric-label">Total Time</div>
                       <div className="metric-value">
-                        {selectedAircraft.total_time || 0}
+                        {selectedAircraft.total_time ?? "—"}
                       </div>
                     </div>
                   </div>
@@ -3358,7 +3301,7 @@ function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable
   const [engineNote,setEngineNote]=useState("Checking engine records");
   const gaps=[status.note,editable?engineNote:"Engine data not checked",rows.some(e=>e.flag.rank===4||e.flag.detail.includes("Missing data"))?"Review maintenance data":""].filter(Boolean);
   const {color:tone,label:badge,message}=recordStatus(issues,events,plane.current_tach,!status.unavailable,now);
-  const fmt=n=>Number(n)>0?Number(n).toLocaleString("en-US",{minimumFractionDigits:1,maximumFractionDigits:2}):"—";
+  const fmt=n=>n!=null&&n!==""&&Number(n)>=0?Number(n).toLocaleString("en-US",{minimumFractionDigits:1,maximumFractionDigits:2}):"—";
   return <div className="so">
     <style>{`
     .so{display:grid;grid-template-columns:1.2fr 1fr;gap:16px;margin-bottom:18px;font-variant-numeric:tabular-nums}
@@ -3489,12 +3432,99 @@ function AircraftLibrary({form:f,setForm:set}){
 }
 function ssPayload(f){
   const config=ssSaved(f);
-  return config?.confirmed?{ss_config:config}:{};
+  const references=quickNotes(f);
+  return {ss_config:config?.confirmed?{...config,references}:Object.keys(references).length?{references}:null};
 }
 function ssCanSave(f){
+  if([f.current_tach,f.total_time].some(x=>Number.isNaN(quickMeter(x)))){alert("Enter nonnegative readings or leave blank.");return false;}
+  const notes=quickNotes(f);
+  if(Object.keys(f.quick||{}).some(k=>f.quick[k]&&!notes[k])){
+    if(!window.confirm("The configuration changed. Remove service dates that no longer match?"))return false;
+  }
+  if(Object.values(notes).some(n=>!displayDate(n.date)||n.date>isoToday())){alert("Check service dates. Use today or earlier.");return false;}
   if(f.ss_config&&!ssSaved(f)?.confirmed){
     alert("Review and confirm the aircraft configuration before saving, or cancel your changes.");
     return false;
   }
   return true;
+}
+
+function quickMeter(value){
+  if(value==null || String(value).trim()==="")return null;
+  const n=Number(value);
+  return Number.isFinite(n)&&n>=0?n:NaN;
+}
+function quickKeys(f){
+  const cfg=ssSaved(f);
+  const v=cfg?.confirmed?cfg.values:{};
+  const oil=v.power==="Electric"||v.power==="Jet"?[]:
+    v.engines==="2"?[["left","Left oil service"],["right","Right oil service"]]:[["oil","Oil service"]];
+  return [["annual","Last annual inspection"],...oil];
+}
+function quickNotes(f){
+  const result={};
+  for(const [key,label] of quickKeys(f)){
+    const date=f.quick?.[key];
+    if(date)result[key]={label,date};
+  }
+  return result;
+}
+function QuickDates({f,set}){
+  const keys=quickKeys(f);
+  return <>
+    <h3>Recent maintenance · optional</h3>
+    <p>Enter dates from your records. These notes won’t set due dates or mark work complete.</p>
+    <div className="form-grid">{keys.map(([key,label])=><label key={key}>{label}
+      <input className="input" type="date" max={isoToday()} value={f.quick?.[key]||""}
+        onChange={e=>set({...f,quick:{...f.quick,[key]:e.target.value}})}/>
+    </label>)}</div>
+  </>;
+}
+function QuickAdd({form:f,setForm:set,save,busy}){
+  const [step,go]=useState(0);
+  const field=(k,title,meter=false)=><label>{title}
+    <input className="input" placeholder={title} type={meter?"number":"text"} min={meter?0:undefined} step={meter?"any":undefined}
+      value={f[k]} onChange={e=>set({...f,[k]:e.target.value})}/>
+  </label>;
+  return <fieldset disabled={busy} style={{border:0,minWidth:0,padding:0,margin:0}}>
+    <h3>{step?"Add what you know":"Add an aircraft"}</h3>
+    {!step?<><div className="form-grid">{field("tail_number","Tail number")}{field("make","Make")}{field("model","Model")}</div>
+      {f.model.trim()&&<AircraftLibrary form={f} setForm={set}/>}
+      <p>Save now to open your dashboard, or add readings and service dates first.</p>
+    </>:<>
+      <p>{f.tail_number} · {f.make} {f.model}</p>
+      <div className="form-grid">{field("current_tach","Current tach",true)}{field("total_time","Airframe total time",true)}</div>
+      <QuickDates f={f} set={set}/>
+      <details style={{margin:"16px 0"}}><summary>Serial number and FlightAware link</summary>
+      <div className="form-grid">{field("serial_number","Airframe serial number")}{field("flightaware_url","FlightAware URL")}</div></details>
+    </>}
+    <div className="flight-form-actions">
+      <button type="button" className="primary-button" onClick={()=>save(f)}>{busy?"Saving…":step?"Save and continue":"Save and go to dashboard"}</button>
+      <button type="button" className="secondary-button" onClick={()=>{if(step||quickIdentity(f))go(step?0:1)}}>{step?"Back":"Add optional details"}</button>
+      {!!step&&<button type="button" className="secondary-button" onClick={()=>{if(![f.current_tach,f.total_time,f.serial_number,f.flightaware_url,...Object.values(f.quick||{})].some(Boolean)||window.confirm("Skip the optional details you entered?"))save({...f,quick:{},current_tach:"",total_time:"",serial_number:"",flightaware_url:""})}}>I’ll do this later</button>}
+    </div>
+  </fieldset>
+}
+function quickIdentity(f){
+  if(![f.tail_number,f.make,f.model].every(x=>x.trim())){
+    alert("Enter a tail number, make and model.");return false;
+  }
+  return true;
+}
+function QuickSummary({plane,setup}){
+  const notes=Object.values(plane.ss_config?.references||{});
+  const cfg=ssSaved(plane);
+  const v=cfg?.confirmed?cfg.values:{};
+  const topics=["Inspection program","ELT, transponder and IFR equipment if applicable"];
+  if(v.power==="Piston")topics.push(v.engines==="2"?"Left and right oil service":"Oil service","Magnetos if installed");
+  if(v.prop&&v.prop!=="None")topics.push("Propeller");
+  if(v.gear==="Retractable")topics.push("Retractable gear");
+  if(v.pressure==="Yes")topics.push("Pressurization");
+  return <details className="card" style={{marginBottom:14,padding:18}}>
+    <summary style={{cursor:"pointer"}}>Maintenance setup{notes.length?" · Reference dates":""}</summary>
+    {notes.map(n=><p key={n.label}>{n.label}: {displayDate(n.date)}</p>)}
+    {!!notes.length&&<small>Reference only. Edit dates in aircraft details. They don’t update your schedule.</small>}
+    <p>Review as applicable: {topics.join(" · ")}.</p>
+    <button className="secondary-button" onClick={setup}>Review maintenance plan</button>
+  </details>
 }
