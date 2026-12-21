@@ -3253,6 +3253,14 @@ function appointment(e,today){
  if(e.due_date&&a.date>e.due_date)return ["Scheduled after deadline","#ff8989"];
  return ["Scheduled","#72baff"];
 }
+function plannerBadge(e,today){
+  if(e.ss_booking && [3,5].includes(e.flag.rank)) return appointment(e,today);
+  return [e.flag.label,e.flag.color];
+}
+function PlannerBadge({e}){
+  const [label,color]=plannerBadge(e,isoToday());
+  return <strong style={{color}}>{label}</strong>;
+}
 function Booking({e,editable,reload}){
   const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const a=e.ss_booking;
@@ -3271,7 +3279,7 @@ function Booking({e,editable,reload}){
     finally{setBusy(false)}
   }
   return <div style={{marginTop:10}}>
-    <div className="so-line"><small><b style={{color:tint}}>{label}</b>{a&&" · "+[displayDate(a.date),a.shop].filter(Boolean).join(" · ")}</small>
+    <div className="so-line"><small><b style={{color:tint}}>{a && [3,5].includes(e.flag.rank)?"Appointment":label}</b>{a&&" · "+[displayDate(a.date),a.shop].filter(Boolean).join(" · ")}</small>
     {editable&&!open&&<button type="button" onClick={()=>setOpen(true)}>{a?"Edit appointment":"Schedule"}</button>}</div>
     {a?.date>e.due_date&&e.due_date&&<small style={{color:"#ff8989"}}>Appointment after due date</small>}
     {error&&<p role="alert">{error}</p>}
@@ -3357,7 +3365,7 @@ function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable
       <button>Save thresholds</button></form></details>
       {checks.events!==plane.id?<p>Schedule not yet available.</p>:!rows.length?<p>No active items recorded.</p>:rows.map(e=>
         <article key={e.id} style={{borderTop:"1px solid #ffffff23",marginTop:15,paddingTop:15}}>
-          <div className="so-line"><b>{e.item_name.replace(/ · [a-f0-9]{6}$/i,"").replace(/ · (left|right) · /i,(_,side)=>" · "+side[0].toUpperCase()+side.slice(1)+" · ")}</b><strong style={{color:e.flag.color}}>{e.flag.rank===3&&e.ss_booking?"Planning window":e.flag.label}</strong></div>
+          <div className="so-line"><b>{e.item_name.replace(/ · [a-f0-9]{6}$/i,"").replace(/ · (left|right) · /i,(_,side)=>" · "+side[0].toUpperCase()+side.slice(1)+" · ")}</b><PlannerBadge e={e}/></div>
           {e.flag.detail.map(line=><small key={line}>{line}</small>)}
           <Booking e={e} editable={editable} reload={reload}/>
         </article>)}
