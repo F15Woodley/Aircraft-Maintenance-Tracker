@@ -521,6 +521,7 @@ function Tracker() {
     setEditingAircraftId(plane.id);
 
     setEditAircraftForm({
+      ss_config: plane.ss_config, originalConfig: !!plane.ss_config,
       tail_number: plane.tail_number || "",
       make: plane.make || "",
       model: plane.model || "",
@@ -546,11 +547,13 @@ function Tracker() {
   }
 
   async function updateAircraft() {
+    if (!ssCanSave(editAircraftForm)) return;
     if (!editingAircraftId) return;
 
     const { error } = await supabase
       .from("aircraft")
       .update({
+        ...ssPayload(editAircraftForm),
         tail_number: editAircraftForm.tail_number.trim().toUpperCase(),
         make: editAircraftForm.make.trim(),
         model: editAircraftForm.model.trim(),
@@ -571,6 +574,7 @@ function Tracker() {
   }
 
   async function addAircraft() {
+    if (!ssCanSave(form)) return;
     if (!company?.id) {
       alert("Company is still loading. Try again in a moment.");
       return;
@@ -578,7 +582,8 @@ function Tracker() {
 
     const { error } = await supabase.from("aircraft").insert({
       company_id: company.id,
-      tail_number: form.tail_number.trim().toUpperCase(),
+      ...ssPayload(form),
+        tail_number: form.tail_number.trim().toUpperCase(),
       make: form.make.trim(),
       model: form.model.trim(),
       serial_number: form.serial_number.trim().toUpperCase(),
@@ -692,6 +697,11 @@ function Tracker() {
   async function addMaintenanceEvent() {
     if (!selectedAircraft || !company) return;
 
+    const cfg=ssSaved(selectedAircraft);
+    if(cfg?.confirmed && (cfg.values.engines==="1" ? /^(left|right)_/.test(maintenanceForm.component) : ["engine","propeller"].includes(maintenanceForm.component))){
+      alert("Select a component for this aircraft.");
+      return;
+    }
     const { error } = await supabase
       .from("aircraft_maintenance_events")
       .insert({
@@ -1419,6 +1429,7 @@ function Tracker() {
                             }
                           />
                         </div>
+                        <AircraftLibrary form={form} setForm={setForm}/>
 
                         <button
                           className="primary-button"
@@ -1512,6 +1523,7 @@ function Tracker() {
                             }
                           />
                         </div>
+                        <AircraftLibrary form={editAircraftForm} setForm={setEditAircraftForm}/>
 
                         <div className="flight-form-actions">
                           <button
@@ -2384,10 +2396,15 @@ function Tracker() {
                           }
                         >
                           <option value="airframe">Airframe</option>
+                          {ssSaved(selectedAircraft)?.confirmed && ssSaved(selectedAircraft).values.engines==="1" ? <>
+                            <option value="engine">Engine</option>
+                            {ssSaved(selectedAircraft).values.prop!=="None" && <option value="propeller">Propeller</option>}
+                          </> : <>
                           <option value="left_engine">Left Engine</option>
                           <option value="right_engine">Right Engine</option>
                           <option value="left_prop">Left Propeller</option>
                           <option value="right_prop">Right Propeller</option>
+                          </>}
                           <option value="avionics">Avionics</option>
                           <option value="other">Other</option>
                         </select>
@@ -3370,7 +3387,7 @@ function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable
           <Booking e={e} editable={editable} reload={reload}/>
         </article>)}
     </section>
-    <section className="card"><h2>Engines · time since overhaul</h2>
+    <section className="card"><h2>{ssSaved(plane)?.confirmed && ssSaved(plane).values.engines==="1"?"Engine":"Engines"} · time since overhaul</h2>
       {editable?<EngineReadings plane={plane} report={setEngineNote}/>:<p>Maintenance access required.</p>}
     </section>
     <section className="card so-full"><h2>Open discrepancies{checks.issues===plane.id?" · "+issues.length:""}</h2>
@@ -3379,4 +3396,84 @@ function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable
         <div key={i.id} className="so-row"><b>{i.title||i.description||"Untitled discrepancy"}</b><span style={{color:tones[i.is_grounding?"red":i.severity]}}>{i.is_grounding?"Grounding":i.severity||"Open"}</span></div>)}
     </section>
   </div>
+}
+
+const ssFields = {
+  engines:["Engines","1","2","3","4","Other"],
+  power:["Powerplant","Piston","Turboprop","Jet","Electric","Other"],
+  prop:["Propeller","Fixed pitch","Constant speed","Ground adjustable","Other","None"],
+  gear:["Landing gear","Fixed","Retractable","Other"],
+  pressure:["Pressurized","Yes","No"]
+};
+function ssKey(v){return (v||"").toUpperCase().replace(/[^A-Z0-9]/g,"")}
+const ssTypes=[];
+function ssFamily(make,aliases,models,n,gear,prop,pressure,power="Piston"){
+  for(const group of models.split(" ")){
+    const [name,...extra]=group.split("/");
+    ssTypes.push({make,aliases:aliases.split(" "),name,codes:[name,...extra].map(ssKey),
+      values:{engines:n,power,gear,prop,pressure}});
+  }
+}
+ssFamily("Cessna","CESSNA CESSNAAIRCRAFT TEXTRONAVIATION","172/C172/SKYHAWK","1","","","No");
+ssFamily("Cessna","CESSNA CESSNAAIRCRAFT TEXTRONAVIATION","150/C150 152/C152 172S/C172S/SKYHAWK172S/172SSKYHAWK", "1","Fixed","Fixed pitch","No");
+ssFamily("Cessna","CESSNA CESSNAAIRCRAFT TEXTRONAVIATION","182/C182/SKYLANE 206/C206/U206/T206", "1","Fixed","Constant speed","No");
+ssFamily("Cessna","CESSNA CESSNAAIRCRAFT TEXTRONAVIATION","210/C210","1","Retractable","Constant speed","");
+ssFamily("Cessna","CESSNA CESSNAAIRCRAFT TEXTRONAVIATION","310/C310","2","Retractable","Constant speed","No");
+ssFamily("Cessna","CESSNA CESSNAAIRCRAFT TEXTRONAVIATION","340/C340/340A 414/C414/414A 421/C421/421C/C421C/421B","2","Retractable","Constant speed","Yes");
+ssFamily("Piper","PIPER PIPERAIRCRAFT","Cherokee Warrior/PA28161/PA28151 Archer/PA28181","1","Fixed","","No");
+ssFamily("Piper","PIPER PIPERAIRCRAFT","Arrow/PA28R/PA28R200/PA28R201","1","Retractable","Constant speed","No");
+ssFamily("Piper","PIPER PIPERAIRCRAFT","Saratoga/PA32 PA28","1","","","No");
+ssFamily("Piper","PIPER PIPERAIRCRAFT","Seminole/PA44/PA44180 Seneca/PA34/PA34200/PA34220T","2","Retractable","Constant speed","No");
+ssFamily("Beechcraft","BEECH BEECHCRAFT RAYTHEON TEXTRONAVIATION","Bonanza/A36/G36/BE36/V35 Debonair/BE33/33","1","Retractable","Constant speed","No");
+ssFamily("Beechcraft","BEECH BEECHCRAFT RAYTHEON TEXTRONAVIATION","Baron58/58/BE58/B58/G58/BARONG58 Baron55/BARON55/BE55/B55","2","Retractable","Constant speed","No");
+ssFamily("Cirrus","CIRRUS CIRRUSAIRCRAFT CIRRUSDESIGN","SR20 SR22/SR22T","1","Fixed","Constant speed","No");
+ssFamily("Diamond","DIAMOND DIAMONDAIRCRAFT","DA40/DA40NG","1","Fixed","","No");
+ssFamily("Diamond","DIAMOND DIAMONDAIRCRAFT","DA42/DA42NG","2","Retractable","Constant speed","No");
+ssFamily("Van's","VAN VANS VANSAIRCRAFT","RV-3 RV-4 RV-6/RV6A RV-7/RV7A RV-8/RV8A RV-9/RV9A RV-10 RV-12/RV12IS RV-14/RV14A","1","Fixed","","No");
+ssFamily("Mooney","MOONEY MOONEYAIRCRAFT","M20/M20C/M20E/M20F/M20J/M20K/M20R/M20TN","1","Retractable","Constant speed","");
+ssFamily("Beechcraft","BEECH BEECHCRAFT RAYTHEON TEXTRONAVIATION","Baron","2","Retractable","Constant speed","");
+function ssMatch(f){
+  const make=ssKey(f.make), model=ssKey(f.model);
+  const kit = /^RV(3|4|6|7|8|9|10|12|14)(A|IS)?$/.test(model);
+  if(!model)return null;
+  return ssTypes.find(t=> (!make||t.aliases.includes(make)||(kit&&t.make==="Van's")) &&
+    t.codes.some(c=>(model===c && (make||!/^[0-9]+$/.test(c)))||
+      t.aliases.some(a=>model===a+c)))||null;
+}
+function ssIdentity(f){return ssKey(f.make)+":"+ssKey(f.model)}
+function ssSaved(f){
+  const c=f.ss_config;
+  return c?.identity===ssIdentity(f)?c:null;
+}
+function AircraftLibrary({form:f,setForm:set}){
+  const match=ssMatch(f), saved=ssSaved(f);
+  const values=saved?.values||match?.values||{};
+  function change(next,confirmed=false){
+    set({...f,ss_config:{identity:ssIdentity(f),values:next,confirmed}});
+  }
+  return <section style={{padding:16,border:"1px solid #395976",borderRadius:14,margin:"14px 0",background:"#10233e"}}>
+    <strong style={{color:"#84caff"}}>Aircraft configuration · {saved?.confirmed?"Confirmed":match?"Suggested":"Custom"}</strong>
+    <p>{match?match.make+" "+f.model.trim()+" · ":""}{saved?.confirmed?"Your saved configuration takes priority.":match?"Review typical equipment against your aircraft, including any modifications.":"Enter your installed equipment or leave unknown fields blank."}</p>
+    {f.ss_config&&!saved&&<p role="alert">Model or make changed. Review the new settings before confirming.</p>}
+    <div style={{display:"grid",gap:12,gridTemplateColumns:"repeat(auto-fit,minmax(min(180px,100%),1fr))"}}>
+      {Object.entries(ssFields).map(([key,[title,...options]])=><label key={key}>{title}
+        <select className="input" style={{width:"100%"}} value={values[key]||""} onChange={ev=>change({...values,[key]:ev.target.value})}>
+          <option value="">Unknown</option>{options.map(v=><option key={v}>{v}</option>)}
+        </select></label>)}
+    </div>
+    <label style={{display:"block",marginTop:14}}><input type="checkbox" style={{width:"auto"}} checked={!!saved?.confirmed} onChange={ev=>change(values,ev.target.checked)}/> I confirm the entered equipment matches this aircraft.</label>
+    {!saved?.confirmed && f.ss_config && !f.originalConfig && <button type="button" onClick={()=>set({...f,ss_config:null})}>Skip configuration</button>}
+    <small>Optional. Saving does not create or change service records or inspection intervals.</small>
+  </section>
+}
+function ssPayload(f){
+  const config=ssSaved(f);
+  return config?.confirmed?{ss_config:config}:{};
+}
+function ssCanSave(f){
+  if(f.ss_config&&!ssSaved(f)?.confirmed){
+    alert("Review and confirm the aircraft configuration before saving, or cancel your changes.");
+    return false;
+  }
+  return true;
 }
