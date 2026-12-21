@@ -426,16 +426,8 @@ function Tracker() {
     if (!plane?.maintenance_setup?.program || !plane?.maintenance_setup?.jurisdiction) gaps.push("inspection program or jurisdiction");
     if (!events.length) gaps.push("active maintenance schedule");
     if (events.some(e => e.history_status==="unknown" || (!e.due_date && !e.due_tach) || (e.due_date && !Number.isFinite(Date.parse(e.due_date))) || (e.due_tach!=null && !(Number(e.due_tach)>0)))) gaps.push("service history or due values");
-    const drivers = events.map(e => getMaintenanceStatus(e, plane));
-    const red = issues.some(i=>i.is_grounding || i.severity==="red") || drivers.some(d=>d.color==="red");
-    const yellow = issues.length || drivers.some(d=>d.color==="yellow" && d.label!=="History needed");
-    const note = !available ? "Status unavailable. Reload to check records." :
-      gaps.length ? "Setup incomplete — check " + gaps.join(", ") + "." : "";
-    const color = red ? "red" : yellow ? "yellow" : note ? "gray" : "green";
-    const label = color==="gray" ? (available ? "Setup incomplete" : "Checking records") : color.toUpperCase();
-    const message = red ? "Grounding discrepancy or overdue maintenance." :
-      yellow ? "Open discrepancy or upcoming maintenance." :
-      note || "No alerts in the recorded items.";
+    const {color,label,message}=recordStatus(issues,events,plane?.current_tach,available,new Date());
+    const note = available && gaps.length ? "Setup details: "+gaps.join(", ")+ "." : "";
     return {color,label,message,note,unavailable:!available,incomplete:available && gaps.length>0};
   }
 
@@ -755,7 +747,7 @@ function Tracker() {
   function getMaintenanceStatus(item, plane=selectedAircraft) {
     const currentTach = Number(plane?.current_tach || 0);
 
-    if (item.due_tach && currentTach >= Number(item.due_tach)) {
+    if (item.due_tach && currentTach > Number(item.due_tach)) {
       return {
         color: "red",
         label: "Overdue",
@@ -1258,10 +1250,10 @@ function Tracker() {
                   <div className="stat-label">Aircraft in Fleet</div>
                   <div className="stat-divider" />
                   <div className="ss-counts" aria-label="Fleet status">
-                    {[["green","Green","#4ade80"],["yellow","Yellow","#facc15"],["red","Red","#fb7185"],["gray","Setup incomplete","#cbd5e1"]].map(([key,label,tint])=>
+                    {[["green","Green","#4ade80"],["yellow","Yellow","#facc15"],["red","Red","#fb7185"],["gray","Unavailable","#cbd5e1"]].map(([key,label,tint])=>
                       <div key={key}><strong style={{color:tint}}>{aircraft.filter(p=>{
                         const state=fleetStatusMap[p.id];
-                        return state?.color===key && (key!=="gray" || state.incomplete);
+                        return state?.color===key;
                       }).length}</strong>{label}</div>)}
                   </div>
                   {aircraft.some(p=>!fleetStatusMap[p.id] || fleetStatusMap[p.id].unavailable) &&
@@ -3222,6 +3214,13 @@ function SkyBrand({moduleName="Maintenance"}){
   </span>
 }
 
+function recordStatus(issues,events,tach,available,now){
+  const overdue=events.some(e=>planFlag(e,tach,now,[60,20,30,10]).rank===0);
+  const grounding=issues.some(i=>i.is_grounding||i.severity==="red");
+  const color=overdue||grounding?"red":issues.length?"yellow":available?"green":"gray";
+  const reasons=[grounding?"Grounding discrepancy":issues.length?"Open discrepancy":null,overdue?"Overdue maintenance":null,!available?"Records loading or unavailable":null].filter(Boolean);
+  return {color,label:color==="gray"?"Unavailable":color.toUpperCase(),message:reasons.join(" · ")||"No open discrepancies or overdue maintenance recorded."};
+}
 function planFlag(e,tach,now,limits){
   const [pd,ph,sd,sh]=limits;
   const valid=n=>n!=null&&String(n).trim()!==""&&Number.isFinite(+n)&&+n>=0;
@@ -3312,10 +3311,7 @@ function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable
     (a.due_tach??Infinity)-(b.due_tach??Infinity));
   const [engineNote,setEngineNote]=useState("Checking engine records");
   const gaps=[status.note,editable?engineNote:"Engine data not checked",rows.some(e=>e.flag.rank===4||e.flag.detail.includes("Missing data"))?"Review maintenance data":""].filter(Boolean);
-  const urgent=rows.some(e=>e.flag.rank<=1);
-  const caution=rows.some(e=>e.flag.rank===2);
-  const tone=urgent||status.color==="red"?"red":caution||status.color==="yellow"?"yellow":gaps.length?"gray":status.color;
-  const badge=urgent?"Maintenance due":tone==="gray"?"Check records":tone==="green"?"No active alerts":"Review alerts";
+  const {color:tone,label:badge,message}=recordStatus(issues,events,plane.current_tach,!status.unavailable,now);
   const fmt=n=>Number(n)>0?Number(n).toLocaleString("en-US",{minimumFractionDigits:1,maximumFractionDigits:2}):"—";
   return <div className="so">
     <style>{`
@@ -3339,8 +3335,8 @@ function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable
         <div><small>Airframe total time</small><b className="so-value">{fmt(plane.total_time)}</b></div>
         <span className="so-status" style={{color:tones[tone]}}>{badge}</span>
       </div>
-      <p>{["red","yellow"].includes(status.color)?status.message:urgent?"Check due items below.":caution?"Maintenance due soon.":"Recorded items · "+issues.length+" open discrepancies"}</p>
-      <small style={{marginTop:8}}>Data check · {gaps.join(" · ")||"Basic fields populated"}</small>
+      <p>{message}</p>
+      {gaps.length>0&&<details style={{marginTop:10}}><summary style={{cursor:"pointer",color:"#bfd2e9"}}>Record details</summary><small>{gaps.join(" · ")}</small></details>}
       <div className="so-bar">
         <div className="so-actions">
           <button onClick={()=>jump("ss-flight",flightOpen)}>+ Add flight</button>
