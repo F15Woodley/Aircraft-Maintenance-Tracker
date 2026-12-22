@@ -1114,7 +1114,7 @@ function Tracker() {
     setSetupTarget(null);
     setActiveView(view);
     if (view === "fleet") loadAircraft(company.id,true);
-    else openAircraftDashboard(aircraft[0]);
+    else openAircraftDashboard(selectedAircraft ?? aircraft[0]);
     window.scrollTo(0,0);
   }
   function manageAircraft() {
@@ -1677,8 +1677,8 @@ function Tracker() {
           ) : (
             <>
               {canManageMaintenance()&&<QuickSummary plane={selectedAircraft} setup={()=>startSetup(selectedAircraft)}/>}
-              {!single&&<Estimates plane={selectedAircraft}/>}
-              {single ? <OwnerOverview reload={loadMaintenanceEvents} key={selectedAircraft.id} plane={selectedAircraft}
+              {!personal&&<Estimates plane={selectedAircraft}/>}
+              {personal ? <OwnerOverview reload={loadMaintenanceEvents} key={selectedAircraft.id} plane={selectedAircraft}
                 status={aircraftStatus} issues={discrepancies} events={maintenanceEvents}
                 checks={checks} manage={manageAircraft} editable={canManageMaintenance()}
                 setup={()=>startSetup(selectedAircraft)} maintenance={()=>goToPlane("maintenance-detail")}
@@ -3339,7 +3339,7 @@ function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable
           <Booking e={e} editable={editable} reload={reload}/>
         </article>)}
     </section>
-    <section className="card"><h2>{ssSaved(plane)?.confirmed && ssSaved(plane).values.engines==="1"?"Engine":"Engines"} · time since overhaul</h2>
+    <section className="card"><h2>{(ssSaved(plane)?.confirmed ? ssSaved(plane).values : ssMatch(plane)?.values)?.engines==="1"?"Engine":"Engines"} · time since overhaul</h2>
       {editable?<EngineReadings plane={plane} report={setEngineNote}/>:<p>Maintenance access required.</p>}
     </section>
     <section className="card so-full"><h2>Open discrepancies{checks.issues===plane.id?" · "+issues.length:""}</h2>
