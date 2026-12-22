@@ -610,7 +610,7 @@ function Tracker() {
 
     setAdding(true);
     try {
-    const { data:created,error } = await supabase.from("aircraft").insert({
+    const payload={
       company_id: company.id,
       ...ssPayload(form),
         tail_number: form.tail_number.trim().toUpperCase(),
@@ -620,7 +620,11 @@ function Tracker() {
       current_tach: meterMode(form)==="Hobbs"?null:quickMeter(form.current_tach),
       total_time: quickMeter(form.total_time),
       flightaware_url: form.flightaware_url.trim(),
-    }).select("*").single();
+    };
+    const items=Object.keys(payload.ss_config.references).filter(k=>trackingToken(form,k)&&form.track?.[k]===trackingToken(form,k));
+    const {data:created,error}=items.length
+      ? await supabase.rpc("ss_create_tracked",{p:payload,items})
+      : await supabase.from("aircraft").insert(payload).select("*").single();
 
     if (error) {
       alert(error.message);
@@ -3331,7 +3335,7 @@ function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable
       {checks.events!==plane.id?<p>Schedule not yet available.</p>:!rows.length?<p>No active items recorded.</p>:rows.map(e=>
         <article key={e.id} style={{borderTop:"1px solid #ffffff23",marginTop:15,paddingTop:15}}>
           <div className="so-line"><b>{e.item_name.replace(/ · [a-f0-9]{6}$/i,"").replace(/ · (left|right) · /i,(_,side)=>" · "+side[0].toUpperCase()+side.slice(1)+" · ")}</b><PlannerBadge e={e}/></div>
-          {e.flag.detail.map(line=><small key={line}>{line}</small>)}
+          {e.flag.detail.map(line=><small key={line}>{line}</small>)}{e.due_date&&e.due_tach!=null&&<small>Whichever occurs first</small>}
           <Booking e={e} editable={editable} reload={reload}/>
         </article>)}
     </section>
@@ -3463,7 +3467,7 @@ function meterMode(f){return f.mode||"Tach"}
 function Hours({f,set}){
   const mode=meterMode(f);
   const input=(key,label)=><label>{label}<input className="input" type="number" step="any" min="0" placeholder="Hours" value={f[key]??""} onChange={e=>set({...f,[key]:e.target.value})}/></label>;
-  return <div className="form-grid">
+  return <div className="form-grid" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(210px,100%),1fr))"}}>
     <label>Meter<select className="input" value={mode} onChange={e=>set({...f,mode:e.target.value})}>
       {["Tach","Hobbs","Both"].map(x=><option key={x}>{x}</option>)}</select></label>
     {mode!=="Hobbs"&&input("current_tach","Tach hours")}
@@ -3480,7 +3484,7 @@ function hoursText(p,fmt=x=>x??"—"){
  const mode=hoursLabel(p),t=fmt(p.current_tach),h=fmt(p.ss_config?.hobbs);
  return mode==="Tach"?t:mode==="Hobbs"?h:t+" / "+h;
 }
-function forecast(key,date,rule={}){
+function forecast(key,date,rule={},f={},today=isoToday()){
  if(!date||!displayDate(date))return "";
  const [y,m,d]=date.split("-").map(Number);
  const annual=key==="annual";
@@ -3489,20 +3493,42 @@ function forecast(key,date,rule={}){
  if(Number.isInteger(months)&&months>0&&months<=600){
    const end=new Date(Date.UTC(y,m-1+months+1,0));
    if(!annual)end.setUTCDate(Math.min(d,end.getUTCDate()));
-   out.push("Due "+displayDate(end.toISOString().slice(0,10)));
+   const delta=Math.round((+end-Date.parse(today))/86400000);
+   out.push("Due "+displayDate(end.toISOString().slice(0,10))+" · "+(delta===0?"Due today":Math.abs(delta)+(Math.abs(delta)===1?" day":" days")+(delta<0?" overdue":" left")));
  }
  const base=quickMeter(rule.base),interval=quickMeter(rule.interval);
  if(!annual&&base!=null&&base>=0&&interval>0&&Number.isFinite(base+interval))
-   out.push((rule.basis||"Tach")+" due at "+Number((base+interval).toFixed(2))+" h");
+ {
+   const basis=rule.basis||"Tach",mode=f.mode||f.ss_config?.meterMode||"Tach";
+   const current=quickMeter(basis==="Tach"?f.current_tach:f.hobbs??f.ss_config?.hobbs);
+   const left=Number((base+interval-current).toFixed(2));
+   const suffix=mode!==basis&&mode!=="Both"||current==null||!Number.isFinite(current)?"Current "+basis+" needed":
+     current<base?"Check service reading":left===0?"Due now":Math.abs(left).toFixed(Number.isInteger(left*10)?1:2)+" hrs "+(left<0?"overdue":"left");
+   out.push(basis+" due at "+Number((base+interval).toFixed(2))+" h · "+suffix);
+ }
+ if(out.length===2)out.push("whichever occurs first");
  return out.join(" · ") || "Enter an interval to calculate a target.";
 }
-function QuickDates({f,set}){
+function trackingToken(f,key){
+ const n=quickNotes(f)[key];
+ if(!n||!displayDate(n.date)||n.date>isoToday())return null;
+ const r=n.rule,m=quickMeter(r.months),h=quickMeter(r.interval),b=quickMeter(r.base),t=quickMeter(f.current_tach);
+ if(key!=="annual"){
+   if(m!=null&&!(Number.isInteger(m)&&m>=1&&m<=600))return null;
+   if(b!=null||h!=null){
+     if(r.basis!=="Tach"||meterMode(f)==="Hobbs"||t==null||b==null||!(t>=b&&h>0))return null;
+   }else if(!m)return null;
+ }
+ return JSON.stringify([f.tail_number,ssIdentity(f),key,n]);
+}
+function QuickDates({f,set,activate=false}){
  return <section style={{marginBlock:20}}>
   <h3>Recent maintenance</h3>
   <p>You can enter these details now or later. Use your maintenance records to check the suggested due dates.</p>
   {quickKeys(f).map(([key,label])=>{
     const date=f.quick?.[key]||"", rule=f.rules?.[key]||{};
     const basis=rule.basis||(meterMode(f)==="Hobbs"?"Hobbs":"Tach");
+    const token=activate&&trackingToken(f,key);
     const update=patch=>set({...f,rules:{...f.rules,[key]:{...rule,basis,...patch}}});
     const number=(k,name)=><label>{name}<input className="input" type="number" min="0" step="any" value={rule[k]??""} onChange={e=>update({[k]:e.target.value})}/></label>;
     return <div key={key} style={{paddingBlock:10}}>
@@ -3513,11 +3539,15 @@ function QuickDates({f,set}){
         <label>Service meter<select className="input" value={basis} onChange={e=>update({basis:e.target.value,base:""})}><option>Tach</option><option>Hobbs</option></select></label>
         {number("base",basis+" at service")}{number("interval","Service interval (hours)")}
       </>}</div>
-      {date&&<p style={{color:"#8bcfff"}}>Estimate · {forecast(key,date,{...rule,basis})}
+      {date&&<p style={{color:"#8bcfff"}}>Estimate · {forecast(key,date,{...rule,basis},f)}
         {key==="annual"&&" · If the U.S. 12-calendar-month annual rule applies."}</p>}
+      {activate&&date&&(token?<label style={{display:"flex",gap:8,alignItems:"center"}}>
+        <input type="checkbox" checked={f.track?.[key]===token} onChange={e=>set({...f,track:{...f.track,[key]:e.target.checked?token:null}})}/>
+        Track this maintenance item
+      </label>:<small>{basis==="Hobbs"&&rule.interval?"Hobbs intervals are estimates only. Active reminders support calendar dates and tach hours.":"Check the date, interval and applicable tach readings to enable tracking."}</small>)}
     </div>
   })}
-  <small>Estimates appear on your dashboard. Review them against the active schedule before setting alerts.</small>
+  <small>{activate?"Checked items enter the active schedule when you save. Unchecked items stay as estimates.":"These entries are estimates. Manage active reminders in Maintenance."}</small>
  </section>
 }
 function Estimates({plane}){
@@ -3525,7 +3555,7 @@ function Estimates({plane}){
  if(!Object.keys(refs).length)return null;
  return <details open style={{marginBlock:16,padding:12,border:"1px solid #375475",borderRadius:12}}>
    <summary>Estimated due dates · from setup</summary>
-   {Object.entries(refs).map(([k,n])=><p key={k}>{n.label} · {forecast(k,n.date,n.rule)}
+   {Object.entries(refs).map(([k,n])=><p key={k}>{n.label} · {forecast(k,n.date,n.rule,plane)}
    {k==="annual"&&" (U.S. annual rule only)"}</p>)}
    <small>Based on setup entries only. These estimates do not update with logged work or change active alerts.</small>
  </details>
@@ -3544,7 +3574,7 @@ function QuickAdd({form:f,setForm:set,save,busy}){
     </>:<>
       <p>{f.tail_number} · {f.make} {f.model}</p>
       <Hours f={f} set={set}/>
-      <QuickDates f={f} set={set}/>
+      <QuickDates activate f={f} set={set}/>
       <details style={{margin:"16px 0"}}><summary>Serial number and FlightAware link</summary>
       <div className="form-grid">{field("serial_number","Airframe serial number")}{field("flightaware_url","FlightAware URL")}</div></details>
     </>}
