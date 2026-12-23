@@ -490,7 +490,7 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
       )}
       {history === 1 &&
         (book ? (
-          <Ledger
+          <Ledger company={company}
             refresh={() => Z((n) => n + 1)}
             {...{ book, aircraft, events, rows, parts }}
             inspect={(id) => {
@@ -1534,35 +1534,63 @@ function Journal({ event, after, start, aircraft, providers }) {
 
 const usd = (n) =>
   Number(n).toLocaleString("en-US", { style: "currency", currency: "USD" });
-function Ledger({ refresh, book, aircraft, events, rows, parts, inspect }) {
+   async function loadClosed(scope,table,alive){
+     const rows=[];
+     for(;;){
+       const {data,error,count}=await scope(table().select("id,title,description,category,reported_at,ss_reporter,severity,is_grounding,resolved_at,ss_resolution",{count:"exact"}))
+        .eq("status","closed").order("resolved_at",{ascending:false}).order("id").range(rows.length,rows.length+99);
+       if(!alive())return [];
+       if(error||count==null||!data||(!data.length&&rows.length<count))throw Error("Closed history unavailable. Refresh to retry.");
+       rows.push(...data);
+       if(rows.length>=count)break;
+     }
+     return rows;
+   }
+
+function resolutionRows(records){
+ return [...new Map(records.map(r=>[r.id,r])).values()].map(r=>{
+   const d=r.ss_resolution||{};
+   const date=r.resolved_at?new Date(r.resolved_at).toLocaleDateString("sv-SE"):null;
+   const cost=d.cost==null||String(d.cost).trim()===""?null:Number(d.cost);
+   if(cost!==null&&!Number.isFinite(cost))throw Error("Invalid repair cost");
+   return {event_key:"issue:"+r.id,root:r.id,kind:"Closed discrepancy",issue:r,
+     title:r.title||r.description||"Discrepancy",entered_by:d.by,recorded:r.resolved_at,
+     entry:{date,cost,provider:d.shop,work:d.action||"No corrective action recorded"}};
+ });
+}
+function Ledger({company,...props}){
+ const [extra,setExtra]=useState(null),[retry,again]=useState(0);
+ const aid=props.aircraft.id;
+ useEffect(()=>{
+   let live=true;
+   loadClosed(q=>q.eq("aircraft_id",aid).eq("company_id",company.id),
+     ()=>db.from("aircraft_discrepancies"),()=>live)
+     .then(resolutionRows).then(rows=>{if(live)setExtra(rows)})
+     .catch(()=>{if(live)setExtra(false)});
+   return ()=>{live=false};
+ },[aid,company.id,retry]);
+ if(extra===null)return <p>Loading maintenance and repair history…</p>;
+ if(extra===false)return <p role="alert">Repair history unavailable. Totals withheld. <button type="button" onClick={()=>{setExtra(null);again(n=>n+1)}}>Retry</button></p>;
+ return <CombinedLedger {...props} extra={extra}/>;
+}
+function CombinedLedger({ extra, refresh, book, aircraft, events, rows, parts, inspect }) {
   const [group, G] = useState("All"),
     [query, Q] = useState("");
   const [year, Y] = useState("All years"),
     [editing, D] = useState(null);
+  const records=[...book.rows,...extra].sort((a,b)=>(b.entry.date||"").localeCompare(a.entry.date||""));
   const flights = book.flights || [];
   const years = [
     ...new Set(
       [
-        ...book.rows.map((r) => r.entry.date?.slice(0, 4)),
+        ...records.map((r) => r.entry.date?.slice(0, 4)),
         ...flights.map((f) => f.yr),
       ].filter(Boolean),
     ),
   ]
     .sort()
     .reverse();
-  const groups = [
-    "All",
-    "Logbook",
-    "Other",
-    "Airframe",
-    "Left engine",
-    "Right engine",
-    "Propellers",
-    "Avionics",
-    "Inspections",
-    "AD",
-  ];
-  const items = book.rows
+  const allItems = records
     .map((r) => {
       const e = events.find((x) => String(x.id) === r.event_key);
       const p = rows.find((x) => String(x.event_id) === r.event_key) || e || {};
@@ -1575,9 +1603,13 @@ function Ledger({ refresh, book, aircraft, events, rows, parts, inspect }) {
       const type = c?.component_type,
         position = c?.position?.trim().toLowerCase();
       const tags = [];
-      if (r.entry.area) tags.push(r.entry.area, "Logbook");
+      const basis=e?.component||p.component||r.issue?.category;
+      if(r.issue) tags.push("Discrepancies");
+      else if (r.entry.area) tags.push(r.entry.area, "Logbook");
       else if (type === "engine")
         tags.push(position ? cap(position) + " engine" : "Engine");
+      else if(["engine","left_engine","right_engine"].includes(basis)||/^oil (?:& filter )?service/i.test(name))
+        tags.push(basis==="left_engine"?"Left engine":basis==="right_engine"?"Right engine":"Engine");
       else if (type === "propeller" || /propeller/i.test(name))
         tags.push("Propellers");
       else if (
@@ -1611,13 +1643,30 @@ function Ledger({ refresh, book, aircraft, events, rows, parts, inspect }) {
         r.reason,
         r.entered_by,
         r.recorded,
+        r.issue?.description,
+        r.issue?.category?.replaceAll("_"," "),
+        r.issue?.ss_reporter,
+        r.issue?.reported_at,
       ];
       return { r, e, x, tags, name, cells };
-    })
-    .filter(
+    });
+  const groups = [
+    "All",
+    "Discrepancies",
+    "Logbook",
+    "Other",
+    "Airframe",
+    "Engine",
+    ...["Left engine","Right engine"].filter(t=>aircraft.ss_config?.values?.engines==="2"||allItems.some(i=>i.tags.includes(t))),
+    "Propellers",
+    "Avionics",
+    "Inspections",
+    "AD",
+  ];
+  const items=allItems.filter(
       (i) =>
         (year === "All years" || i.x.date?.slice(0, 4) === year) &&
-        (group === "All" || i.tags.includes(group)) &&
+        (group === "All" || i.tags.includes(group) || (group==="Engine" && i.tags.some(t=>/ engine$/i.test(t)))) &&
         i.cells.join(" ").toLowerCase().includes(query.trim().toLowerCase()),
     );
   const total =
@@ -1669,7 +1718,7 @@ function Ledger({ refresh, book, aircraft, events, rows, parts, inspect }) {
     "Total USD",
     "Correction",
     "Entered by",
-    "Recorded",
+    "Recorded","Reported issue","Category","Reported by","Reported at",
   ];
   function csv() {
     const escape = (v) => {
@@ -1825,7 +1874,9 @@ function Ledger({ refresh, book, aircraft, events, rows, parts, inspect }) {
               .filter(Boolean)
               .join(" · ")}
           </small>
+          {r.issue&&<small>{r.issue.category?.replaceAll("_"," ")} · {r.issue.description}</small>}
           <p>{x.work}</p>
+          {r.issue&&<small>Closed by {r.entered_by||"Unknown"} · See Discrepancies → Closed discrepancies for files.</small>}
           {r.reason && <small>Correction: {r.reason}</small>}
           {x.area && (
             <Versions
@@ -2615,19 +2666,7 @@ function IssuePanel({aircraft,company,issues,refreshIssues}){
  const date=v=>v?new Date(v).toLocaleDateString():"Date unavailable";
  useEffect(()=>{
    let live=true;
-   async function load(){
-     const rows=[];
-     for(;;){
-       const {data,error,count}=await scope(table().select("id,title,description,category,reported_at,ss_reporter,severity,is_grounding,resolved_at,ss_resolution",{count:"exact"}))
-        .eq("status","closed").order("resolved_at",{ascending:false}).order("id").range(rows.length,rows.length+99);
-       if(!live)return;
-       if(error||(!data.length&&rows.length<count))throw Error("Closed history unavailable. Refresh to retry.");
-       rows.push(...data);
-       if(rows.length>=count)break;
-     }
-     setClosed(rows);
-   }
-   load().catch(e=>{if(live)warn(e.message)});
+   loadClosed(scope,table,()=>live).then(rows=>{if(live)setClosed(rows)}).catch(e=>{if(live)warn(e.message)});
    return ()=>{live=false};
  },[version,aircraft.id,company.id]);
  async function resolve(e,r){
