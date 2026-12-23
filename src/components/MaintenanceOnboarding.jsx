@@ -519,61 +519,63 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
           reminders={saved.reminders || {}}
           events={events}
           aircraft={aircraft}
-          inspect={(e) => I(e.id)}
-        />
-        {event && (
-          <div className="card">
-            <button className="secondary-button" onClick={() => I(null)}>
-              Close details
-            </button>
-            <p>
-              {displayName(linked || event, parts)} · Last completed:{" "}
-              {event.last_completed_date || "—"}{" "}
-              {event.last_completed_tach != null
-                ? "Tach " + event.last_completed_tach
-                : ""}
-            </p>
-            {linked && /^https?:\/\//i.test(linked.source_url) && (
-              <a
-                href={linked.source_url}
-                target="_blank"
-                rel="noreferrer"
-                style={{ color: "#90caff" }}
-              >
-                {linked.requirement_kind === "manufacturer"
-                  ? "View manufacturer reference"
-                  : "View source"}
-              </a>
-            )}
-            <div style={{ overflowWrap: "anywhere" }}>
-              {linked
-                ? event.notes?.replace(
-                    linked.source_title + " " + linked.source_url,
-                    "",
-                  )
-                : event.notes}
+          inspect={I}
+          activeId={event?.id}
+        >
+          {event && (
+            <div className="card">
+              <button className="secondary-button" onClick={() => I(null)}>
+                Close details
+              </button>
+              <p>
+                {displayName(linked || event, parts)} · Last completed:{" "}
+                {event.last_completed_date || "—"}{" "}
+                {event.last_completed_tach != null
+                  ? "Tach " + event.last_completed_tach
+                  : ""}
+              </p>
+              {linked && /^https?:\/\//i.test(linked.source_url) && (
+                <a
+                  href={linked.source_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ color: "#90caff" }}
+                >
+                  {linked.requirement_kind === "manufacturer"
+                    ? "View manufacturer reference"
+                    : "View source"}
+                </a>
+              )}
+              <div style={{ overflowWrap: "anywhere" }}>
+                {linked
+                  ? event.notes?.replace(
+                      linked.source_title + " " + linked.source_url,
+                      "",
+                    )
+                  : event.notes}
+              </div>
+              <Journal
+                aircraft={aircraft}
+                providers={book?.providers || []}
+                start={initialEvent === event.id}
+                key={event.id}
+                event={event}
+                after={async () => {
+                  const data = await read(
+                    db
+                      .from("aircraft_maintenance_events")
+                      .select("*")
+                      .eq("aircraft_id", aid),
+                  );
+                  E(data);
+                  Z((n) => n + 1);
+                  await onApproved?.();
+                }}
+              />
+              {linked && card(linked)}
             </div>
-            <Journal
-              aircraft={aircraft}
-              providers={book?.providers || []}
-              start={initialEvent === event.id}
-              key={event.id}
-              event={event}
-              after={async () => {
-                const data = await read(
-                  db
-                    .from("aircraft_maintenance_events")
-                    .select("*")
-                    .eq("aircraft_id", aid),
-                );
-                E(data);
-                Z((n) => n + 1);
-                await onApproved?.();
-              }}
-            />
-            {linked && card(linked)}
-          </div>
-        )}
+          )}
+        </Schedule>
         <p role="status">{msg}</p>
         <div className="mpbar">
           <button
@@ -970,7 +972,7 @@ function Schedule({
   reminders = {},
   events,
   aircraft,
-  inspect,
+  inspect, activeId, children,
 }) {
   const [filter, F] = useState("All");
   const now = new Date();
@@ -1013,6 +1015,10 @@ function Schedule({
     "Needs attention": items.filter((e) => e.level < 4 || e.owner?.level < 4),
     "Missing data": items.filter((e) => e.missing || e.owner?.missing),
   };
+  const active = activeId != null && items.some(e => e.id === activeId);
+  // A completion can move the selected item out of a filtered view.
+  const view = active && !groups[filter].some(e => e.id === activeId) ? "All" : filter;
+  useEffect(() => { if (view !== filter) F(view); }, [view, filter]);
   return (
     <section>
       <h3>Maintenance schedule · {aircraft.tail_number}</h3>
@@ -1022,20 +1028,22 @@ function Schedule({
             type="button"
             className="secondary-button"
             key={k}
-            aria-pressed={filter === k}
-            onClick={() => F(k)}
+            aria-pressed={view === k}
+            onClick={() => { if (!groups[k].some(e => e.id === activeId)) inspect(null); F(k); }}
           >
             {k} · {v.length}
           </button>
         ))}
       </div>
+      {!active && children}
       {!items.length ? (
         <p>No active items. Start with aircraft configuration below.</p>
-      ) : !groups[filter].length ? (
+      ) : !groups[view].length ? (
         <p>No items in this view.</p>
       ) : (
-        groups[filter].map((e) => (
-          <div className="mpline" key={e.id}>
+        groups[view].map((e) => (
+          <div key={e.id}>
+          <div className="mpline">
             <div>
               <b>{displayName(e.proposal || e, parts)}</b>
               {e.proposal && (
@@ -1069,10 +1077,13 @@ function Schedule({
             <button
               type="button"
               className="secondary-button"
-              onClick={() => inspect(e)}
+              aria-expanded={activeId === e.id}
+              onClick={() => inspect(activeId === e.id ? null : e.id)}
             >
-              Details
+              {activeId === e.id ? "Close details" : "Details"}
             </button>
+          </div>
+          {activeId === e.id && children}
           </div>
         ))
       )}
