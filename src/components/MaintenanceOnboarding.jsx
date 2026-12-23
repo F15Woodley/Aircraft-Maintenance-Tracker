@@ -29,6 +29,8 @@ export default function MaintenanceOnboarding({
   );
 }
 function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, issueRequest, scheduleTools, refreshIssues }) {
+  const [targetUnit,target]=useState(null);
+  function enterHours(id){target(id);H(2);}
   const [history, H] = useState(issueRequest?3:0);
   useEffect(()=>{if(issueRequest) H(3)},[issueRequest]);
   const [book, K] = useState(null);
@@ -171,7 +173,7 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
     );
   }
   const changed = JSON.stringify(setup)!==JSON.stringify(saved);
-  const inspections = matches.filter(t=>["elt","xpdr","static"].includes(t.code));
+  const inspections = matches.filter(t=>["annual","elt","xpdr","static"].includes(t.code));
   async function persistAnswers(){
     if (!changed) return;
     const current = await read(db.from("aircraft").select("maintenance_setup").eq("id",aid).single());
@@ -464,7 +466,7 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
             className="secondary-button"
             key={i}
             aria-pressed={history === i}
-            onClick={() => H(i)}
+            onClick={() => {target(null);H(i)}}
           >
             {label}
           </button>
@@ -480,7 +482,7 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
       )}
       {history===3 && <IssuePanel {...{aircraft,company,issues,refreshIssues}}/>}
       {history === 2 && (
-        <Lifecycle
+        <Lifecycle initialUnit={targetUnit}
           {...{ aircraft, parts, rows, book, setup }}
           openSetup={() => {
             H(0);
@@ -633,7 +635,7 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
             </div>
             {parts.map((c) => (
               <p key={c.id}>
-                {c.position} {c.make} {c.model} · {c.serial_number} ·{" "}
+                {cap(c.position||"")} {c.make} {c.model} · {c.serial_number} ·{" "}
                 {matches.some((t) => t.component_id === c.id)
                   ? "Service template available"
                   : "No component template"}{" "}
@@ -653,7 +655,10 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
                 )}{" "}
                 <button className="secondary-button" onClick={() => D(c)}>
                   Edit
-                </button>
+                </button>{" "}
+                {["engine","propeller"].includes(c.component_type)&&
+                  <button type="button" className="secondary-button" disabled={!!draft.id||!!draft.make||!!draft.model}
+                    onClick={()=>enterHours(c.id)}>Hours, TBO &amp; cost →</button>}
               </p>
             ))}
             <details id="mxEquipment" open={!!draft.id}>
@@ -698,19 +703,20 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
                   run(async () => {
                     await persistAnswers();
                     const t = db.from("aircraft_components");
-                    await read(
+                    const savedPart=await read((
                       draft.id
                         ? t.update({ ...draft, ...base }).eq("id", draft.id)
-                        : t.insert({ ...draft, ...base }),
+                        : t.insert({ ...draft, ...base })).select("id").single(),
                     );
                     if (draft.id) S({ ...setup, ["mag_" + draft.id]: false });
                     D(empty);
                     A(false);
                     await refresh();
+                    if(["engine","propeller"].includes(draft.component_type)) enterHours(savedPart.id);
                   })
                 }
               >
-                {changed?"Save component and answers":"Save component"}
+                {["engine","propeller"].includes(draft.component_type)?"Save & continue to hours and TBO →":changed?"Save component and answers":"Save component"}
               </button>
               <button onClick={() => D(empty)}>Cancel</button>
             </details>
@@ -815,7 +821,7 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
               <option value="">Airframe</option>
               {parts.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.position} {c.model}
+                  {cap(c.position||"")} {c.model}
                 </option>
               ))}
             </select>
@@ -2229,11 +2235,14 @@ function projection(d, a) {
     hit: (left != null && left <= 0) || (days != null && days <= 0),
   };
 }
-function Lifecycle({ aircraft, parts, rows, book, setup, openSetup }) {
+function Lifecycle({ initialUnit, aircraft, parts, rows, book, setup, openSetup }) {
   const [records, R] = useState(null),
     [err, M] = useState(""),
     [busy, B] = useState(false),
-    [edit, E] = useState(null);
+    [edit, E] = useState(initialUnit && parts.some(c=>c.id===initialUnit)?initialUnit+":unit":null);
+  useEffect(()=>{
+    if(records && edit) document.getElementById("life-"+edit)?.scrollIntoView({block:"start"});
+  },[edit,!!records]);
   async function load(payload = null) {
     B(true);
     M("");
@@ -2242,7 +2251,7 @@ function Lifecycle({ aircraft, parts, rows, book, setup, openSetup }) {
         db.rpc("mx_lifecycle", { aid: String(aircraft.id), payload }),
       );
       R(data);
-      E(null);
+      if(payload) E(null);
     } catch (e) {
       M(e.message);
     } finally {
@@ -2277,7 +2286,7 @@ function Lifecycle({ aircraft, parts, rows, book, setup, openSetup }) {
           JSON.stringify(last.details.identity) !== JSON.stringify(identity(c));
       const d = changed ? {} : last?.details || {};
       const label = [
-        c.position,
+        cap(c.position||""),
         cap(c.component_type),
         c.model,
         mag ? cap(slot) + " magneto" : "",
@@ -2378,7 +2387,7 @@ function Lifecycle({ aircraft, parts, rows, book, setup, openSetup }) {
               hit,
             }) => (
               <article
-                key={key}
+                key={key} id={"life-"+key}
                 className="mpgroup"
                 style={{ marginBottom: 12, overflowWrap: "anywhere" }}
               >
@@ -2466,7 +2475,7 @@ function Lifecycle({ aircraft, parts, rows, book, setup, openSetup }) {
                       M("");
                     }}
                   >
-                    {d.basis ? "Edit lifecycle" : "Set up lifecycle"}
+                    {d.basis ? "Edit hours, TBO & cost" : "Set hours, TBO & cost"}
                   </button>
                 )}
                 <details>
@@ -2510,6 +2519,7 @@ function Lifecycle({ aircraft, parts, rows, book, setup, openSetup }) {
 }
 function LifeForm({ d, mag, aircraft, busy, cancel, save, error }) {
   const [basis, S] = useState(d.basis || "manual");
+  const baseline=useMeter(d,aircraft,basis);
   function field(k, label, type = "number") {
     return (
       <label key={k}>
@@ -2528,7 +2538,7 @@ function LifeForm({ d, mag, aircraft, busy, cancel, save, error }) {
               : undefined
           }
           step={type === "number" ? (k === "months" ? 1 : 0.01) : undefined}
-          defaultValue={d[k] ?? ""}
+          defaultValue={d[k] ?? ""} {...(k==="asof"?baseline.date:{})}
         />
       </label>
     );
@@ -2540,6 +2550,7 @@ function LifeForm({ d, mag, aircraft, busy, cancel, save, error }) {
         save(Object.fromEntries(new FormData(e.currentTarget)));
       }}
     >
+      <h4>Hours, TBO &amp; cost</h4>
       <p>
         Leave unknown values blank. Use the meter reading from the same date as
         the recorded hours since overhaul.
@@ -2566,14 +2577,14 @@ function LifeForm({ d, mag, aircraft, busy, cancel, save, error }) {
         </label>
         {basis !== "manual" && (
           <label key={basis}>
-            Baseline meter (now {aircraft[basis] ?? "unknown"})
+            {baseline.label}
             <input
               name="meter"
               type="number"
               step="any"
               min="0"
               className="input"
-              defaultValue={basis === d.basis ? d.meter : ""}
+              {...baseline.input}
             />
           </label>
         )}
@@ -2596,7 +2607,7 @@ function LifeForm({ d, mag, aircraft, busy, cancel, save, error }) {
       {error && <p role="alert">{error}</p>}
       <div className="mpbar">
         <button disabled={busy} className="primary-button">
-          Save lifecycle
+          Save hours & targets
         </button>
         <button
           disabled={busy}
@@ -2604,7 +2615,7 @@ function LifeForm({ d, mag, aircraft, busy, cancel, save, error }) {
           className="secondary-button"
           onClick={cancel}
         >
-          Cancel
+          {d.basis?"Cancel":"Finish later"}
         </button>
       </div>
     </form>
@@ -2623,10 +2634,11 @@ function engineRow(c,records,plane){
 function TboBar({left,limit,manual}){
  if(!Number.isFinite(left)||!(Number(limit)>0))return null;
  const pct=Math.max(0,Math.min(100,100*left/Number(limit)));
+ const color=left<=0?"#ff7777":pct<10?"#ffac60":pct<=25?"#ffdb62":"#52deb1";
  return <div style={{marginBlock:12}}>
-   <small style={{color:left<=0?"#ff9393":"#bddeff"}}>{pct.toFixed(1)}% TBO remaining{manual?" at baseline":""}</small>
-   <div aria-hidden="true" style={{height:7,background:"#314966",borderRadius:8,overflow:"hidden",marginTop:5}}>
-     <div style={{width:pct+"%",height:"100%",background:"#64baff",borderRadius:8}}/>
+   <small style={{color}}>{pct.toFixed(1)}% TBO remaining{manual?" at baseline":""}</small>
+   <div aria-hidden="true" style={{height:7,background:left<=0?"#962f40":"#314966",borderRadius:8,overflow:"hidden",marginTop:5}}>
+     <div style={{width:pct+"%",height:"100%",background:color,borderRadius:8}}/>
    </div>
  </div>
 }
@@ -2666,7 +2678,7 @@ export function EngineReadings({plane,report}){
   const {c,d,hours,left,manual,known,changed}=r;
   const prop=c.component_type==="propeller";
   return <article key={c.id} style={{marginTop:16,borderTop:"1px solid #ffffff22",paddingTop:14}}>
-    <div className="so-line"><b style={{textTransform:"capitalize"}}>{c.position} {prop?"Propeller":"Engine"} · {c.model}</b>
+    <div className="so-line"><b style={{textTransform:"capitalize"}}>{cap(c.position||"")} {prop?"Propeller":"Engine"} · {c.model}</b>
     <small>S/N {c.serial_number||"not entered"}</small></div>
     <div className="so-line" style={{margin:"12px 0"}}>
       <div><small>{prop?"TSO":"SMOH"}</small><b>{known?hours.toFixed(1)+" h":"Unknown"}</b></div>
@@ -2677,17 +2689,27 @@ export function EngineReadings({plane,report}){
     {known&&manual&&<small>{manual?"Manual snapshot":"Meter estimate · baseline"} · {new Date(d.asof+"T00:00:00Z").toLocaleDateString("en-US",{timeZone:"UTC",month:"short",day:"numeric",year:"numeric"})}</small>}
     {changed?<p>Component identity changed. Verify the installation under Maintenance → Components.</p>:prop?(known?null:<small>Set baseline in Maintenance → Components.</small>):edit===c.id?
      <Baseline {...{r,plane,busy,error}} save={save} cancel={()=>choose(null)}/>:
-     <button type="button" disabled={!!edit} onClick={()=>{choose(c.id);warn("")}}>{known?"Edit":"Set"} {c.position} baseline</button>}
+     <button type="button" disabled={!!edit} onClick={()=>{choose(c.id);warn("")}}>{known?"Edit":"Set"} {cap(c.position||"")} baseline</button>}
    </article>
  })}</>;
+}
+function useMeter(d,plane,basis){
+ const now=new Date(), today=new Date(+now-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
+ const [date,setDate]=useState(d.asof||"");
+ const [values,setValues]=useState(()=>d.meter!=null&&d.meter!==""?{[d.basis]:d.meter}:{});
+ const value=values[basis]??(date===today&&basis==="current_tach"?plane.current_tach??"":"");
+ return {date:{onChange:e=>{setDate(e.target.value);setValues(e.target.value===d.asof&&d.meter!=null?{[d.basis]:d.meter}:{});}},
+ label:basis==="current_tach"?"Aircraft tach at baseline":"Airframe total time at baseline",
+ input:{value,onChange:e=>setValues({...values,[basis]:e.target.value})}};
 }
 function Baseline({r,plane,busy,error,save,cancel}){
  const {d}=r;
  const [basis,setBasis]=useState(d.basis||"manual");
  const now=new Date(),today=new Date(+now-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
+ const baseline=useMeter(d,plane,basis);
  function field(name,label,type="number"){
   return <label style={{display:"block",marginTop:10}} key={name+basis.slice(0,name==="meter"?20:0)}>{label}
-   <input className="input" style={{width:"100%",boxSizing:"border-box"}} name={name} type={type} required={name!=="limit"} min={type==="number"?name==="limit"?0.01:0:undefined} max={type==="date"?today:undefined} step={type==="number"?"any":undefined} defaultValue={name==="meter"&&basis!==d.basis?"":d[name]??""}/></label>
+   <input className="input" style={{width:"100%",boxSizing:"border-box"}} name={name} type={type} required={name!=="limit"} min={type==="number"?name==="limit"?0.01:0:undefined} max={type==="date"?today:undefined} step={type==="number"?"any":undefined} {...(name==="meter"?baseline.input:{defaultValue:d[name]??"",...(name==="asof"?baseline.date:{})})}/></label>
  }
  return <form onSubmit={ev=>save(ev,r)}>
   <fieldset disabled={busy} style={{padding:0,border:0,minWidth:0}}>
@@ -2696,7 +2718,7 @@ function Baseline({r,plane,busy,error,save,cancel}){
    <label>Update hours using<select className="input" name="basis" value={basis} onChange={e=>setBasis(e.target.value)}>
     <option value="manual">Manual snapshot</option><option value="current_tach">Aircraft tach</option><option value="total_time">Airframe total time</option>
    </select></label>
-   {basis!=="manual"&&field("meter","Same-day meter reading · current "+(plane[basis]??"unknown"))}
+   {basis!=="manual"&&field("meter",baseline.label)}
    {field("limit","Verified TBO target (hours, optional)")}
    <label><input required type="checkbox"/> I verified the engine, hours, basis and any target entered.</label>
    {error&&<p role="alert">{error}</p>}
