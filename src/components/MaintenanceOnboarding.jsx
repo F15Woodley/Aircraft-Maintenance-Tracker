@@ -76,7 +76,7 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
     E(events);
     Z((n) => n + 1);
     V({});
-    return events;
+    return {events,rows};
   }
   async function run(fn) {
     B(true);
@@ -97,7 +97,7 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
       );
       S(a.maintenance_setup || {});
       storeSetup(a.maintenance_setup || {});
-      const ev = await refresh();
+      const {events:ev} = await refresh();
       O(startOpen || !ev.some((e) => e.status === "active"));
       A(true);
       L(true);
@@ -170,6 +170,19 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
       </label>
     );
   }
+  const changed = JSON.stringify(setup)!==JSON.stringify(saved);
+  const inspections = matches.filter(t=>["elt","xpdr","static"].includes(t.code));
+  async function persistAnswers(){
+    if (!changed) return;
+    const current = await read(db.from("aircraft").select("maintenance_setup").eq("id",aid).single());
+    if(JSON.stringify(current.maintenance_setup || {})!==JSON.stringify(saved))
+      throw Error("Setup changed elsewhere. Reload before saving.");
+    let q=db.from("aircraft").update({maintenance_setup:setup}).eq("id",aid);
+    q=current.maintenance_setup==null?q.is("maintenance_setup",null):q.eq("maintenance_setup",JSON.stringify(saved));
+    const updated=await read(q.select("maintenance_setup").single());
+    storeSetup(updated.maintenance_setup);
+    S(updated.maintenance_setup);
+  }
   async function build() {
     if (!aircraft.make || !aircraft.model || !aircraft.serial_number)
       throw Error("Add make, model and serial in Aircraft Management first.");
@@ -178,15 +191,7 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
     if (draft.make || draft.model) throw Error("Save your component first.");
     if (setup.program === "annual" && /441|conquest ii/i.test(aircraft.model))
       throw Error("Review selected inspection program for this aircraft.");
-    await read(
-      db
-        .from("aircraft")
-        .update({ maintenance_setup: setup })
-        .eq("id", aid)
-        .select("id")
-        .single(),
-    );
-    storeSetup(setup);
+    await persistAnswers();
     const add = matches
       .filter((t) => !rows.some((p) => p.plan_code === t.code))
       .map(({ code, ...t }) => ({
@@ -201,10 +206,13 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
           : "months",
       }));
     if (add.length) await read(db.from("maintenance_proposals").insert(add));
-    await refresh();
+    const result=await refresh();
+    const picks=result.rows.filter(p=>p.review_status==="candidate" &&
+      inspections.some(t=>t.code===p.plan_code && t.interval_months===p.interval_months && p.calendar_basis==="calendar_month"));
+    V(Object.fromEntries(picks.map(p=>[p.id,{selected:true,date:"",tach:""}])));
     A(true);
     O(false);
-    M(add.length + " newly added. Unanswered questions may omit inspections.");
+    M("Answers saved. "+add.length+" new suggestions. "+picks.length+" inspections selected for review. Save the maintenance plan to activate them.");
   }
   async function save(list, action) {
     const items = list.map((p) => ({ id: p.id, ...reviews[p.id], action }));
@@ -612,6 +620,17 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
                 ),
               )}
             </div>
+            <div className="mpgroup" style={{marginBlock:14}}>
+              <b>{changed?"Unsaved setup answers":saved.jurisdiction||saved.program||saved.elt||saved.transponder||saved.ifr||saved.for_hire?"Setup answers saved":"No answers saved"}</b>
+              {inspections.map(t=>{
+                const p=rows.find(r=>r.plan_code===t.code);
+                return <p key={t.code}>{t.item_name} · {t.interval_months} calendar months · {t.source_title} · {p?.review_status==="approved"?"Previously approved":p?.review_status==="rejected"?"Previously excluded":"Proposed"}</p>
+              })}
+              {!setup.jurisdiction&&<small>Select jurisdiction to see applicable inspection suggestions.</small>}
+              <button type="button" className="secondary-button" disabled={!changed} onClick={()=>run(async()=>{await persistAnswers();M("Answers saved. Build the checklist to review inspections.");})}>Save answers</button>
+              <small>Saving answers does not change the active schedule. Build the checklist to review and activate inspections.</small>
+              {!aircraft.serial_number&&<small>Before building, enter the aircraft serial number in My Aircraft → Edit.</small>}
+            </div>
             {parts.map((c) => (
               <p key={c.id}>
                 {c.position} {c.make} {c.model} · {c.serial_number} ·{" "}
@@ -677,6 +696,7 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
                 disabled={!draft.make.trim() || !draft.model.trim()}
                 onClick={() =>
                   run(async () => {
+                    await persistAnswers();
                     const t = db.from("aircraft_components");
                     await read(
                       draft.id
@@ -690,7 +710,7 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
                   })
                 }
               >
-                Save component
+                {changed?"Save component and answers":"Save component"}
               </button>
               <button onClick={() => D(empty)}>Cancel</button>
             </details>
@@ -701,7 +721,7 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
               manual review. Equipment changes do not retire existing events.
             </p>
             <button className="primary-button" onClick={() => run(build)}>
-              Build suggested checklist
+              Save answers &amp; build checklist
             </button>
           </>
         )}
@@ -713,7 +733,7 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
             </summary>
             {!pending.length && <p>No pending suggestions.</p>}
             {[...groups].map(([name, items]) => (
-              <details className="mpgroup" key={name}>
+              <details className="mpgroup" key={name} open={name==="Periodic inspections"}>
                 <summary>
                   {name} · {items.length}
                 </summary>
