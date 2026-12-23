@@ -55,8 +55,10 @@ function Tracker() {
   const [addFlightDiscrepancy, setAddFlightDiscrepancy] = useState(false);
   const [aircraftToDelete, setAircraftToDelete] = useState("");
   const [fleetStatusMap, setFleetStatusMap] = useState({});
+  const [issueRequest, requestIssues] = useState(null);
   const [completionId, setCompletionId] = useState(null);
   const [activeView, setActiveView] = useState("fleet");
+  useEffect(()=>{if(activeView!=="maintenance-detail") requestIssues(null)},[activeView]);
   const [selectedMaintenanceAircraft, setSelectedMaintenanceAircraft] =
     useState(null);
 
@@ -700,7 +702,7 @@ function Tracker() {
       description: discrepancyForm.description.trim(),
       category: discrepancyForm.category,
       severity: isRed ? "red" : discrepancyForm.severity,
-      is_grounding: discrepancyForm.is_grounding,
+      is_grounding: isRed,
       status: "open",
     });
 
@@ -722,21 +724,9 @@ function Tracker() {
     setShowDiscrepancyForm(false);
   }
 
-  async function closeDiscrepancy(id) {
-    const { error } = await supabase
-      .from("aircraft_discrepancies")
-      .update({
-        status: "closed",
-        resolved_at: new Date().toISOString(),
-      })
-      .eq("id", id);
-
-    if (error) {
-      alert(error.message);
-      return;
-    }
-
-    loadDiscrepancies(selectedAircraft.id);
+  function reviewIssues(){
+    goToPlane("maintenance-detail");
+    requestIssues({id:selectedAircraft.id});
   }
 
   async function addMaintenanceEvent() {
@@ -1535,10 +1525,10 @@ function Tracker() {
                       </div>
                     </div>
 
-                    <div className="summary-tile">
-                      <div className="metric-label">Open Discrepancies</div>
-                      <div className="metric-value">{discrepancies.length}</div>
-                    </div>
+                    <button type="button" className="summary-tile" style={{textAlign:"left",color:"white"}} disabled={!canManageMaintenance()} onClick={()=>requestIssues({id:selectedAircraft.id})}>
+                      <div className="metric-label">Open Discrepancies →</div>
+                      <div className="metric-value">{checks.issues===selectedAircraft.id?discrepancies.length:"—"}</div>
+                    </button>
 
                     <div className="summary-tile">
                       <div className="metric-label">Open Maintenance</div>
@@ -1573,6 +1563,9 @@ function Tracker() {
                   </div>
                   {canManageMaintenance() && (
                     <MaintenanceOnboarding
+                      issueRequest={issueRequest?.id===selectedAircraft.id?issueRequest:null}
+                      issues={checks.issues===selectedAircraft.id?discrepancies:null}
+                      refreshIssues={()=>loadDiscrepancies(selectedAircraft.id)}
                       initialEvent={completionId} startOpen={setupTarget===selectedAircraft.id}
                       key={selectedAircraft.id}
                       aircraft={selectedAircraft}
@@ -1589,7 +1582,7 @@ function Tracker() {
             <>
               {canManageMaintenance()&&<QuickSummary plane={selectedAircraft} setup={()=>startSetup(selectedAircraft)}/>}
               {!personal&&<Estimates plane={selectedAircraft}/>}
-              {personal ? <OwnerOverview reload={loadMaintenanceEvents} key={selectedAircraft.id} plane={selectedAircraft}
+              {personal ? <OwnerOverview review={reviewIssues} reload={loadMaintenanceEvents} key={selectedAircraft.id} plane={selectedAircraft}
                 status={aircraftStatus} issues={discrepancies} events={maintenanceEvents}
                 checks={checks} manage={manageAircraft} editable={canManageMaintenance()}
                 setup={()=>startSetup(selectedAircraft)} maintenance={()=>goToPlane("maintenance-detail")}
@@ -1681,9 +1674,9 @@ function Tracker() {
                           {canCloseDiscrepancy() && (
                             <button
                               className="small-button close-button"
-                              onClick={() => closeDiscrepancy(item.id)}
+                              onClick={() => reviewIssues()}
                             >
-                              Close
+                              Review
                             </button>
                           )}
                         </div>
@@ -1830,7 +1823,7 @@ function Tracker() {
                         onChange={(e) =>
                           setFlightDiscrepancyForm({
                             ...flightDiscrepancyForm,
-                            severity: e.target.value,
+                            severity: e.target.value, is_grounding:e.target.value==="red",
                           })
                         }
                       >
@@ -2003,7 +1996,7 @@ function Tracker() {
                           onChange={(e) =>
                             setDiscrepancyForm({
                               ...discrepancyForm,
-                              severity: e.target.value,
+                              severity: e.target.value, is_grounding:e.target.value==="red",
                             })
                           }
                         >
@@ -2027,23 +2020,6 @@ function Tracker() {
                       />
 
                       <div className="discrepancy-actions">
-                        <label className="checkbox-row">
-                          <input
-                            type="checkbox"
-                            checked={discrepancyForm.is_grounding}
-                            onChange={(e) =>
-                              setDiscrepancyForm({
-                                ...discrepancyForm,
-                                is_grounding: e.target.checked,
-                                severity: e.target.checked
-                                  ? "red"
-                                  : discrepancyForm.severity,
-                              })
-                            }
-                          />
-                          Grounding item / aircraft should not fly
-                        </label>
-
                         <button
                           className="primary-button"
                           onClick={addDiscrepancy}
@@ -3027,7 +3003,7 @@ function Booking({e,editable,reload}){
   </div>
 }
 
-function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable,setup,maintenance,classify,report,flightOpen,reportOpen}){
+function OwnerOverview({review,reload,plane,status,issues,events,checks,manage,editable,setup,maintenance,classify,report,flightOpen,reportOpen}){
   function jump(id,open){
     const button=document.getElementById(id);
     if(!button)return;
@@ -3105,7 +3081,8 @@ function OwnerOverview({reload,plane,status,issues,events,checks,manage,editable
     <section className="card so-full"><h2>Open discrepancies{checks.issues===plane.id?" · "+issues.length:""}</h2>
       {checks.issues!==plane.id?<p>Discrepancies not yet available.</p>:!issues.length?<p>None recorded.</p>:
         [...issues].sort((a,b)=>Number(b.is_grounding||b.severity==="red")-Number(a.is_grounding||a.severity==="red")).map(i=>
-        <div key={i.id} className="so-row"><b>{i.title||i.description||"Untitled discrepancy"}</b><span style={{color:tones[i.is_grounding?"red":i.severity]}}>{i.is_grounding?"Grounding":i.severity||"Open"}</span></div>)}
+        <div key={i.id} className="so-row"><b>{i.title||i.description||"Untitled discrepancy"}</b><span style={{color:tones[i.is_grounding||i.severity==="red"?"red":"yellow"]}}>{i.is_grounding||i.severity==="red"?"Grounding":"Non-grounding"}</span></div>)}
+    {editable&&<button onClick={review}>Review discrepancies →</button>}
     </section>
   </div>
 }

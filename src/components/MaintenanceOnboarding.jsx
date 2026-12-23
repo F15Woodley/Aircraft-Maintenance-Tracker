@@ -16,7 +16,7 @@ async function read(request) {
   return data;
 }
 export default function MaintenanceOnboarding({
-  initialEvent, startOpen,
+  initialEvent, startOpen, issues, issueRequest, refreshIssues,
   aircraft,
   company,
   onApproved,
@@ -24,12 +24,13 @@ export default function MaintenanceOnboarding({
   return (
     <Plan
       key={aircraft.id}
-      {...{ aircraft, company, onApproved, initialEvent, startOpen }}
+      {...{ aircraft, company, onApproved, initialEvent, startOpen, issues, issueRequest, refreshIssues }}
     />
   );
 }
-function Plan({ aircraft, company, onApproved, initialEvent, startOpen }) {
-  const [history, H] = useState(0);
+function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, issueRequest, refreshIssues }) {
+  const [history, H] = useState(issueRequest?3:0);
+  useEffect(()=>{if(issueRequest) H(3)},[issueRequest]);
   const [book, K] = useState(null);
   const [fault, X] = useState("");
   const [revision, Z] = useState(0);
@@ -449,11 +450,11 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen }) {
         </p>
       )}
       <div className="mpbar">
-        {["Schedule", "Maintenance history", "Components"].map((label, i) => (
+        {[[0,"Schedule"],[3,"Discrepancies ("+(issues?.length??"—")+")"],[1,"Maintenance history"],[2,"Components"]].map(([i,label]) => (
           <button
             type="button"
             className="secondary-button"
-            key={label}
+            key={i}
             aria-pressed={history === i}
             onClick={() => H(i)}
           >
@@ -469,6 +470,7 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen }) {
           </button>
         </p>
       )}
+      {history===3 && <IssuePanel {...{aircraft,company,issues,refreshIssues}}/>}
       {history === 2 && (
         <Lifecycle
           {...{ aircraft, parts, rows, book, setup }}
@@ -2602,4 +2604,87 @@ function Baseline({r,plane,busy,error,save,cancel}){
    <div className="so-actions"><button>Save baseline</button><button type="button" onClick={cancel}>Cancel</button></div>
   </fieldset>
  </form>
+}
+
+function IssuePanel({aircraft,company,issues,refreshIssues}){
+ const [closed,setClosed]=useState(null), [version,reset]=useState(0),
+ [editing,edit]=useState(null), [busy,lock]=useState(false), [error,warn]=useState("");
+ const scope=q=>q.eq("aircraft_id",aircraft.id).eq("company_id",company.id);
+ const table=()=>db.from("aircraft_discrepancies");
+ const ground=r=>r.is_grounding||r.severity==="red";
+ const date=v=>v?new Date(v).toLocaleDateString():"Date unavailable";
+ useEffect(()=>{
+   let live=true;
+   async function load(){
+     const rows=[];
+     for(;;){
+       const {data,error,count}=await scope(table().select("id,title,description,category,reported_at,ss_reporter,severity,is_grounding,resolved_at,ss_resolution",{count:"exact"}))
+        .eq("status","closed").order("resolved_at",{ascending:false}).order("id").range(rows.length,rows.length+99);
+       if(!live)return;
+       if(error||(!data.length&&rows.length<count))throw Error("Closed history unavailable. Refresh to retry.");
+       rows.push(...data);
+       if(rows.length>=count)break;
+     }
+     setClosed(rows);
+   }
+   load().catch(e=>{if(live)warn(e.message)});
+   return ()=>{live=false};
+ },[version,aircraft.id,company.id]);
+ async function resolve(e,r){
+   e.preventDefault();
+   if(busy)return;
+   const f=new FormData(e.currentTarget);
+   lock(true);warn("");
+   try{
+     const action=f.get("action").trim();
+     if(!action)throw Error("Enter corrective action.");
+     const docs=f.getAll("docs").filter(x=>x.name);
+     if(docs.length>8||docs.reduce((n,x)=>n+x.size,0)>12582912)throw Error("Maximum 8 files and 12 MB total.");
+     const ss_evidence=await Promise.all(docs.map(attachment));
+     const ss_resolution={action,shop:f.get("shop").trim(),cost:f.get("cost")||null,files:docs.map(x=>x.name)};
+     const {error,data}=await scope(table().update({status:"closed",ss_resolution,ss_evidence}))
+        .eq("id",r.id).eq("status","open").select("id").single();
+     if(error||!data)throw Error("Closure could not be confirmed. Refresh and check history before retrying.");
+     edit(null);setClosed(null);reset(n=>n+1);refreshIssues();
+   }catch(ex){warn(ex.message)}finally{lock(false)}
+ }
+ async function download(id,index){
+   try{
+     const row=await read(scope(table().select("ss_evidence")).eq("id",id).single());
+     const file=row.ss_evidence[index];
+     if(!["image/jpeg","image/png","application/pdf"].includes(file.type))throw Error();
+     const a=document.createElement("a");
+     a.href=URL.createObjectURL(new Blob([Uint8Array.from(atob(file.data),c=>c.charCodeAt(0))],{type:file.type}));
+     a.download=file.name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+   }catch{warn("Could not download this file.")}
+ }
+ function card(r,done){
+   const d=r.ss_resolution;
+   return <article className="card" key={r.id} style={{overflowWrap:"anywhere"}}>
+     <b style={{color:done?"#becde3":ground(r)?"#ff9393":"#fadc82"}}>{done?"Closed · ":""}{ground(r)?"Grounding":"Non-grounding"}</b>
+     <h3>{r.title||"Discrepancy"}</h3>
+     <small>{r.category} · Reported {date(r.reported_at)} · {r.ss_reporter||"Reporter not recorded"}</small>
+     <p style={{whiteSpace:"pre-wrap"}}>{r.description}</p>
+     {done?<><b>Closed {date(r.resolved_at)} {d?.by}</b>
+       <p>{d?.action||"No corrective action recorded"}</p>
+       {d?.shop} {d?.cost!=null&&" · $"+Number(d.cost).toFixed(2)}
+       {d?.files?.map((name,i)=><button type="button" className="secondary-button" key={i} onClick={()=>download(r.id,i)}>Download {name}</button>)}
+     </>:editing===r.id?<form onSubmit={e=>resolve(e,r)}>
+       <label>Corrective action<textarea required className="input textarea" name="action"/></label>
+       <div className="form-grid">
+       <label>Mechanic or shop (optional)<input className="input" name="shop"/></label>
+       <label>Total cost (USD, optional)<input className="input" type="number" name="cost" min="0" step="0.01"/></label>
+       </div>
+       <label>Supporting documents (PDF, JPEG, PNG · 12 MB total)<input className="input" type="file" name="docs" multiple accept="application/pdf,image/png,image/jpeg"/></label>
+       {ground(r)&&<label><input type="checkbox" required/> I reviewed the corrective action for this grounding discrepancy.</label>}
+       <div className="mpbar"><button disabled={busy} className="primary-button">{busy?"Saving…":"Save resolution"}</button>
+       <button disabled={busy} type="button" className="secondary-button" onClick={()=>edit(null)}>Cancel</button></div>
+     </form>:<button type="button" className="secondary-button" disabled={editing!=null} onClick={()=>edit(r.id)}>Resolve discrepancy</button>}
+   </article>
+ }
+ return <section><h3>Open discrepancies · {aircraft.tail_number}</h3>
+ {error&&<p role="alert">{error}</p>}
+ {!issues?<button type="button" onClick={refreshIssues}>Reload open records</button>:issues.length?
+ [...issues].sort((a,b)=>Number(ground(b))-Number(ground(a))).map(r=>card(r,false)):<p>No open discrepancies.</p>}
+ <details><summary>Closed discrepancies · {closed?.length??"—"}</summary>{closed?.map(r=>card(r,true))}</details></section>
 }
