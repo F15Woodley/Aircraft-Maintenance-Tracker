@@ -2296,7 +2296,7 @@ function Tracker() {
 
               {renderMaintenance()}
               </>}
-              <details className="card" key={selectedAircraft.id} open={!personal}>
+              <details className="card" key={"documents:" + selectedAircraft.id} open={!personal}>
                 <summary className="section-title" style={{cursor:"pointer"}}>Aircraft Documents</summary>
 
                 <p className="section-text">
