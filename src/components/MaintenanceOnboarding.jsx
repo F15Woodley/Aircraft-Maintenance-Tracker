@@ -2643,7 +2643,7 @@ function TboBar({left,limit,manual}){
  </div>
 }
 export function EngineReadings({plane,report}){
- const [result,set]=useState(null),[edit,choose]=useState(null),[busy,lock]=useState(false),[error,warn]=useState("");
+ const [result,set]=useState(null);
  useEffect(()=>{
    let live=true;
    Promise.all([
@@ -2657,23 +2657,6 @@ export function EngineReadings({plane,report}){
  const note=!result?"Checking components":result.failed?"Component records unavailable":!rows.length?"No components recorded":!rows.some(r=>r.c.component_type==="engine")?"No engine recorded":gaps.length?"Incomplete · "+gaps.join(" · "):"";
  useEffect(()=>{report?.(note)},[note,report]);
  if(!rows.length)return <p>{note}</p>;
- async function save(ev,r){
-   ev.preventDefault();
-   const f=Object.fromEntries(new FormData(ev.currentTarget));
-   const {c,last,d}=r;
-   if(f.basis!=="manual"&&(plane[f.basis]==null||plane[f.basis]===""||!Number.isFinite(+plane[f.basis])||+f.meter>+plane[f.basis]))return warn("Check the aircraft meter and baseline.");
-   if((d.overhaul&&d.overhaul>f.asof)||(d.installed&&d.installed>f.asof))return warn("Baseline predates installation or overhaul. Check Components.");
-   const details={};
-   for(const k of ["installed","overhaul","months","cost","notes"])details[k]=d[k]??"";
-   Object.assign(details,f);
-   lock(true);warn("");
-   try{
-     const records=await read(db.rpc("mx_lifecycle",{aid:String(plane.id),payload:{component:c.id,slot:"unit",rev:last?.rev||0,identity:identity(c),details}}));
-     if(!Array.isArray(records))throw Error();
-     set({...result,records});choose(null);
-   }catch{warn("Could not confirm save. Refresh and check Components before retrying.")}
-   finally{lock(false)}
- }
  return <>{rows.map(r=>{
   const {c,d,hours,left,manual,known,changed}=r;
   const prop=c.component_type==="propeller";
@@ -2687,9 +2670,8 @@ export function EngineReadings({plane,report}){
     </div>
     {known&&<TboBar left={left} limit={d.limit} manual={manual}/>}
     {known&&manual&&<small>{manual?"Manual snapshot":"Meter estimate · baseline"} · {new Date(d.asof+"T00:00:00Z").toLocaleDateString("en-US",{timeZone:"UTC",month:"short",day:"numeric",year:"numeric"})}</small>}
-    {changed?<p>Component identity changed. Verify the installation under Maintenance → Components.</p>:prop?(known?null:<small>Set baseline in Maintenance → Components.</small>):edit===c.id?
-     <Baseline {...{r,plane,busy,error}} save={save} cancel={()=>choose(null)}/>:
-     <button type="button" disabled={!!edit} onClick={()=>{choose(c.id);warn("")}}>{known?"Edit":"Set"} {cap(c.position||"")} baseline</button>}
+    {changed ? <p>Component identity changed. Verify the installation under Maintenance → Components.</p> :
+     !known && <small>Set baseline in Maintenance → Components.</small>}
    </article>
  })}</>;
 }
@@ -2702,31 +2684,6 @@ function useMeter(d,plane,basis){
  label:basis==="current_tach"?"Aircraft tach at baseline":"Airframe total time at baseline",
  input:{value,onChange:e=>setValues({...values,[basis]:e.target.value})}};
 }
-function Baseline({r,plane,busy,error,save,cancel}){
- const {d}=r;
- const [basis,setBasis]=useState(d.basis||"manual");
- const now=new Date(),today=new Date(+now-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
- const baseline=useMeter(d,plane,basis);
- function field(name,label,type="number"){
-  return <label style={{display:"block",marginTop:10}} key={name+basis.slice(0,name==="meter"?20:0)}>{label}
-   <input className="input" style={{width:"100%",boxSizing:"border-box"}} name={name} type={type} required={name!=="limit"} min={type==="number"?name==="limit"?0.01:0:undefined} max={type==="date"?today:undefined} step={type==="number"?"any":undefined} {...(name==="meter"?baseline.input:{defaultValue:d[name]??"",...(name==="asof"?baseline.date:{})})}/></label>
- }
- return <form onSubmit={ev=>save(ev,r)}>
-  <fieldset disabled={busy} style={{padding:0,border:0,minWidth:0}}>
-   <p>Use one verified logbook entry for this engine. Keep manual mode if the meter changed or does not track this engine.</p>
-   {field("asof","Logbook date","date")}{field("hours","SMOH on that date")}
-   <label>Update hours using<select className="input" name="basis" value={basis} onChange={e=>setBasis(e.target.value)}>
-    <option value="manual">Manual snapshot</option><option value="current_tach">Aircraft tach</option><option value="total_time">Airframe total time</option>
-   </select></label>
-   {basis!=="manual"&&field("meter",baseline.label)}
-   {field("limit","Verified TBO target (hours, optional)")}
-   <label><input required type="checkbox"/> I verified the engine, hours, basis and any target entered.</label>
-   {error&&<p role="alert">{error}</p>}
-   <div className="so-actions"><button>Save baseline</button><button type="button" onClick={cancel}>Cancel</button></div>
-  </fieldset>
- </form>
-}
-
 function IssuePanel({aircraft,company,issues,refreshIssues}){
  const [closed,setClosed]=useState(null), [version,reset]=useState(0),
  [editing,edit]=useState(null), [busy,lock]=useState(false), [error,warn]=useState("");

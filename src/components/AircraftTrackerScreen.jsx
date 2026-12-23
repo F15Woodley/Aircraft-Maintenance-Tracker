@@ -1020,13 +1020,6 @@ function Tracker() {
     else openAircraftDashboard(selectedAircraft ?? aircraft[0]);
     window.scrollTo(0,0);
   }
-  function manageAircraft() {
-    setSelectedAircraft(null);
-    setSetupTarget(null);
-    setActiveView("fleet");
-    loadAircraft(company.id);
-    window.scrollTo(0,0);
-  }
   if (consoleRows) return <Platform rows={consoleRows} update={setConsoleRows} exit={signOut}/>;
   if (!session) {
     return (
@@ -2118,7 +2111,7 @@ function Tracker() {
               {!personal&&<Estimates plane={selectedAircraft}/>}
               {personal ? <OwnerOverview review={reviewIssues} reload={loadMaintenanceEvents} key={selectedAircraft.id} plane={selectedAircraft}
                 status={aircraftStatus} issues={discrepancies} events={maintenanceEvents}
-                checks={checks} manage={manageAircraft} editable={canManageMaintenance()}
+                checks={checks} editable={canManageMaintenance()}
                 setup={()=>startSetup(selectedAircraft)} maintenance={()=>goToPlane("maintenance-detail")}
                 classify={getMaintenanceStatus} report={canAddDiscrepancy()}
                 reportOpen={showDiscrepancyForm}
@@ -3036,7 +3029,7 @@ function PlanningSettings({plane,setup}){
     </details>
 );
 }
-function OwnerOverview({review,reload,plane,status,issues,events,checks,manage,editable,setup,maintenance,classify,report,reportOpen,toggleReport,flight,reportForm}){
+function OwnerOverview({review,reload,plane,status,issues,events,checks,editable,setup,maintenance,classify,report,reportOpen,toggleReport,flight,reportForm}){
   const tones={green:"#50dfa1",red:"#ff8282",yellow:"#ffd071",gray:"#c3d1e4"};
   const [now,setNow]=useState(new Date());
   useEffect(()=>{const timer=setInterval(()=>setNow(new Date()),60000);return ()=>clearInterval(timer)},[]);
@@ -3084,7 +3077,7 @@ function OwnerOverview({review,reload,plane,status,issues,events,checks,manage,e
         <div className="so-actions">
           {editable && status.incomplete && <button onClick={setup}>Complete Aircraft Setup</button>}
         </div>
-        <button onClick={manage}>Manage aircraft</button>
+        <button type="button" onClick={maintenance}>Maintenance Dashboard</button>
       </div>
     </section>
     <section className="card so-full"><div className="so-line"><h2>Open discrepancies{checks.issues===plane.id?" · "+issues.length:""}</h2>
