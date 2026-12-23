@@ -1112,6 +1112,537 @@ function Tracker() {
     );
   }
 
+  const renderFlight = () => (
+              <section className="card">
+                <div className="section-header-row">
+                  <div>
+                    <h2 className="section-title">Flight Log</h2>
+                    <p className="section-text">
+                      Recent flights, flight hours, landings, and crew tracking.
+                    </p>
+                  </div>
+
+                  <button id="ss-flight"
+                    className="small-button"
+                    onClick={() => {
+                      if(!showFlightForm){
+                        setEditingFlightId(null);setAddFlightDiscrepancy(false);
+                        setFlightDiscrepancyForm({title:"",description:"",category:"other",severity:"yellow",is_grounding:false});
+                        setFlightForm(newFlightForm(selectedAircraft,flightLogs));
+                      }
+                      setShowFlightForm(!showFlightForm);
+                    }}
+                  >
+                    {showFlightForm ? "Close" : "+ Add Flight"}
+                  </button>
+                </div>
+
+                {showFlightForm && (
+                  <>
+                    <FlightFields a={selectedAircraft} f={flightForm} set={setFlightForm} edit={!!editingFlightId} preview={preview} busy={savingFlight}/>
+                    <div className="flight-form-actions">
+                      <button
+                        className="primary-button"
+                        onClick={saveFlightLog}
+                        disabled={savingFlight}
+                      >
+                        {savingFlight ? "Saving..." : editingFlightId?"Save changes":"Save Flight"}
+                      </button>
+
+                      {!editingFlightId&&<button
+                        className="secondary-button flight-discrepancy-button"
+                        type="button"
+                        onClick={() =>
+                          setAddFlightDiscrepancy(!addFlightDiscrepancy)
+                        }
+                      >
+                        {addFlightDiscrepancy
+                          ? "Remove Discrepancy"
+                          : "+ Add Discrepancy to Flight"}
+                      </button>}
+                    </div>
+                  </>
+                )}
+
+                {addFlightDiscrepancy && (
+                  <div className="collapsible-form">
+                    <div className="form-grid">
+                      <label>Discrepancy title<input
+                        className="input"
+                        placeholder="Discrepancy Title"
+                        value={flightDiscrepancyForm.title}
+                        onChange={(e) =>
+                          setFlightDiscrepancyForm({
+                            ...flightDiscrepancyForm,
+                            title: e.target.value,
+                          })
+                        }
+                      /></label>
+
+                      <label>Category<select
+                        className="input"
+                        value={flightDiscrepancyForm.category}
+                        onChange={(e) =>
+                          setFlightDiscrepancyForm({
+                            ...flightDiscrepancyForm,
+                            category: e.target.value,
+                          })
+                        }
+                      >
+                        <option value="airframe">Airframe</option>
+                        <option value="avionics">Avionics</option>
+                        <option value="electrical">Electrical</option>
+                        <option value="engine">Engine</option>
+                        <option value="propeller">Propeller</option>
+                        <option value="landing_gear">Landing Gear</option>
+                        <option value="fuel">Fuel System</option>
+                        <option value="other">Other</option>
+                      </select></label>
+
+                      <label>Severity<select
+                        className="input"
+                        value={flightDiscrepancyForm.severity}
+                        onChange={(e) =>
+                          setFlightDiscrepancyForm({
+                            ...flightDiscrepancyForm,
+                            severity: e.target.value, is_grounding:e.target.value==="red",
+                          })
+                        }
+                      >
+                        <option value="yellow">Yellow — Non-grounding</option>
+                        <option value="red">
+                          Red — Grounding / Do Not Fly
+                        </option>
+                      </select></label>
+                    </div>
+
+                    <label>Description<textarea
+                      className="input textarea"
+                      placeholder="Describe discrepancy from this flight..."
+                      value={flightDiscrepancyForm.description}
+                      onChange={(e) =>
+                        setFlightDiscrepancyForm({
+                          ...flightDiscrepancyForm,
+                          description: e.target.value,
+                        })
+                      }
+                    /></label>
+                  </div>
+                )}
+
+                {flightLogs.length === 0 ? (
+                  <div className="empty-small">
+                    No flight logs recorded yet.
+                  </div>
+                ) : (
+                  <div className="flight-log-table">
+                    <div className="flight-log-header">
+                      <div>Status</div>
+                      <div>Date</div>
+                      <div>Route</div>
+                      <div>Crew</div>
+                      <div>Hobbs</div>
+                      <div>Tach</div>
+                      <div>Time</div>
+                      <div>Landings</div>
+                      <div>Actions</div>
+                    </div>
+
+                    {flightLogs.slice(0, 3).map((flight) => (
+                      <div className="flight-log-row" key={flight.id}>
+                        <div>
+                          <span
+                            className={
+                              "flight-status-dot " +
+                              getFlightStatusColor(flight)
+                            }
+                            title={
+                              getFlightStatusColor(flight) === "green"
+                                ? "No linked discrepancies"
+                                : getFlightStatusColor(flight) === "yellow"
+                                  ? "Linked non-grounding discrepancy"
+                                  : "Linked grounding or red discrepancy"
+                            }
+                          />
+                        </div>
+
+                        <div>{flight.flight_date || "—"}</div>
+
+                        <div>
+                          <strong>
+                            {flight.departure || "—"} →{" "}
+                            {flight.destination || "—"}
+                          </strong>
+                        </div>
+
+                        <div>
+                          {flight.pilot || "—"}
+                          {flight.copilot ? " / " + flight.copilot : ""}
+                        </div>
+
+                        <div>
+                          {flight.hobbs_out || "—"} → {flight.hobbs_in || "—"}
+                        </div>
+
+                        <div>
+                          {flight.tach_out || "—"} → {flight.tach_in || "—"}
+                        </div>
+
+                        <div>{flight.flight_time || "—"} hrs</div>
+
+                        <div>{flight.landings || 0}</div>
+                        <div>
+                          <button
+                            type="button"
+                            className="small-button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setSelectedFlightLog(flight);
+                              setShowFlightDetails(true);
+                            }}
+                          >
+                            Details
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+  );
+  const renderReport = () => (<>
+                  {showDiscrepancyForm && (
+                    <div className="collapsible-form">
+                      <div className="form-grid">
+                        <input
+                          className="input"
+                          placeholder="Short Title"
+                          value={discrepancyForm.title}
+                          onChange={(e) =>
+                            setDiscrepancyForm({
+                              ...discrepancyForm,
+                              title: e.target.value,
+                            })
+                          }
+                        />
+
+                        <select
+                          className="input"
+                          value={discrepancyForm.category}
+                          onChange={(e) =>
+                            setDiscrepancyForm({
+                              ...discrepancyForm,
+                              category: e.target.value,
+                            })
+                          }
+                        >
+                          <option value="airframe">Airframe</option>
+                          <option value="avionics">Avionics</option>
+                          <option value="electrical">Electrical</option>
+                          <option value="engine">Engine</option>
+                          <option value="propeller">Propeller</option>
+                          <option value="landing_gear">Landing Gear</option>
+                          <option value="environmental">
+                            Environmental / Cabin
+                          </option>
+                          <option value="fuel">Fuel System</option>
+                          <option value="hydraulic">Hydraulic System</option>
+                          <option value="documentation">Documentation</option>
+                          <option value="other">Other</option>
+                        </select>
+
+                        <select
+                          className="input"
+                          value={discrepancyForm.severity}
+                          onChange={(e) =>
+                            setDiscrepancyForm({
+                              ...discrepancyForm,
+                              severity: e.target.value, is_grounding:e.target.value==="red",
+                            })
+                          }
+                        >
+                          <option value="yellow">Yellow — Non-grounding</option>
+                          <option value="red">
+                            Red — Grounding / Do Not Fly
+                          </option>
+                        </select>
+                      </div>
+
+                      <textarea
+                        className="input textarea"
+                        placeholder="Describe the discrepancy..."
+                        value={discrepancyForm.description}
+                        onChange={(e) =>
+                          setDiscrepancyForm({
+                            ...discrepancyForm,
+                            description: e.target.value,
+                          })
+                        }
+                      />
+
+                      <div className="discrepancy-actions">
+                        <button
+                          className="primary-button"
+                          onClick={addDiscrepancy}
+                        >
+                          Save Discrepancy
+                        </button>
+                      </div>
+                    </div>
+                  )}
+  </>);
+  const renderMaintenance = () => (<>
+              {canManageMaintenance() && (
+                <section className="card">
+                  <div className="so-line">
+                    <h2 className="section-title">Maintenance events</h2>
+                    <button className="secondary-button" onClick={()=>setShowMaintenanceForm(v=>!v)}>
+                      {showMaintenanceForm ? "Cancel" : "+ Add Maintenance Event"}
+                    </button>
+                  </div>
+
+
+                  {showMaintenanceForm && (
+                    <div className="collapsible-form">
+                      <div className="maintenance-grid">
+                        <input
+                          className="input"
+                          placeholder="Item Name, e.g. Oil Change"
+                          value={maintenanceForm.item_name}
+                          onChange={(e) =>
+                            setMaintenanceForm({
+                              ...maintenanceForm,
+                              item_name: e.target.value,
+                            })
+                          }
+                        />
+
+                        <select
+                          className="input"
+                          value={maintenanceForm.component}
+                          onChange={(e) =>
+                            setMaintenanceForm({
+                              ...maintenanceForm,
+                              component: e.target.value,
+                            })
+                          }
+                        >
+                          <option value="airframe">Airframe</option>
+                          {ssSaved(selectedAircraft)?.confirmed && ssSaved(selectedAircraft).values.engines==="1" ? <>
+                            <option value="engine">Engine</option>
+                            {ssSaved(selectedAircraft).values.prop!=="None" && <option value="propeller">Propeller</option>}
+                          </> : <>
+                          <option value="left_engine">Left Engine</option>
+                          <option value="right_engine">Right Engine</option>
+                          <option value="left_prop">Left Propeller</option>
+                          <option value="right_prop">Right Propeller</option>
+                          </>}
+                          <option value="avionics">Avionics</option>
+                          <option value="other">Other</option>
+                        </select>
+
+                        <select
+                          className="input"
+                          value={maintenanceForm.item_type}
+                          onChange={(e) =>
+                            setMaintenanceForm({
+                              ...maintenanceForm,
+                              item_type: e.target.value,
+                            })
+                          }
+                        >
+                          <option value="inspection">Inspection</option>
+                          <option value="service">Service</option>
+                          <option value="replacement">Replacement</option>
+                          <option value="overhaul">Overhaul</option>
+                          <option value="compliance">Compliance</option>
+                        </select>
+
+                        <select
+                          className="input"
+                          value={maintenanceForm.category}
+                          onChange={(e) =>
+                            setMaintenanceForm({
+                              ...maintenanceForm,
+                              category: e.target.value,
+                            })
+                          }
+                        >
+                          <option value="maintenance">Maintenance</option>
+                          <option value="inspection">Inspection</option>
+                          <option value="certification">Certification</option>
+                          <option value="engine">Engine</option>
+                          <option value="propeller">Propeller</option>
+                          <option value="avionics">Avionics</option>
+                          <option value="other">Other</option>
+                        </select>
+
+                        <select
+                          className="input"
+                          value={maintenanceForm.interval_type}
+                          onChange={(e) =>
+                            setMaintenanceForm({
+                              ...maintenanceForm,
+                              interval_type: e.target.value,
+                            })
+                          }
+                        >
+                          <option value="hours">Hours</option>
+                          <option value="months">Months / Date</option>
+                          <option value="both">Hours and Date</option>
+                        </select>
+
+                        <div>
+                          <div className="field-label">Last Completed Date</div>
+                          <input
+                            className="input"
+                            type="date"
+                            value={maintenanceForm.last_completed_date}
+                            onChange={(e) => {
+                              const lastDate = e.target.value;
+
+                              setMaintenanceForm({
+                                ...maintenanceForm,
+                                last_completed_date: lastDate,
+                                due_date: calculateDueDate(
+                                  lastDate,
+                                  maintenanceForm.interval_months,
+                                ),
+                              });
+                            }}
+                          />
+                        </div>
+
+                        <div>
+                          <div className="field-label">Last Completed Tach</div>
+                          <input
+                            className="input"
+                            placeholder="e.g. 3673"
+                            value={maintenanceForm.last_completed_tach}
+                            onChange={(e) =>
+                              setMaintenanceForm({
+                                ...maintenanceForm,
+                                last_completed_tach: e.target.value,
+                              })
+                            }
+                          />
+                        </div>
+
+                        <div>
+                          <div className="field-label">Interval Hours</div>
+                          <input
+                            className="input"
+                            placeholder="e.g. 50"
+                            value={maintenanceForm.interval_hours}
+                            onChange={(e) => {
+                              const intervalHours = e.target.value;
+
+                              setMaintenanceForm({
+                                ...maintenanceForm,
+                                interval_hours: intervalHours,
+                                due_tach: calculateDueTach(
+                                  maintenanceForm.last_completed_tach,
+                                  intervalHours,
+                                ),
+                              });
+                            }}
+                          />
+                        </div>
+
+                        <div>
+                          <div className="field-label">Interval Months</div>
+                          <input
+                            className="input"
+                            placeholder="e.g. 12"
+                            value={maintenanceForm.interval_months}
+                            onChange={(e) => {
+                              const intervalMonths = e.target.value;
+
+                              setMaintenanceForm({
+                                ...maintenanceForm,
+                                interval_months: intervalMonths,
+                                due_date: calculateDueDate(
+                                  maintenanceForm.last_completed_date,
+                                  intervalMonths,
+                                ),
+                              });
+                            }}
+                          />
+                        </div>
+
+                        <div>
+                          <div className="field-label">Due Tach</div>
+                          <input
+                            className="input"
+                            placeholder="Auto or manual"
+                            value={maintenanceForm.due_tach}
+                            onChange={(e) =>
+                              setMaintenanceForm({
+                                ...maintenanceForm,
+                                due_tach: e.target.value,
+                              })
+                            }
+                          />
+                        </div>
+
+                        <div>
+                          <div className="field-label">Due Date</div>
+                          <input
+                            className="input"
+                            type="date"
+                            value={maintenanceForm.due_date}
+                            onChange={(e) =>
+                              setMaintenanceForm({
+                                ...maintenanceForm,
+                                due_date: e.target.value,
+                              })
+                            }
+                          />
+                        </div>
+
+                        <div>
+                          <div className="field-label">
+                            Yellow Warning Threshold (%)
+                          </div>
+                          <input
+                            className="input"
+                            placeholder="e.g. 5"
+                            value={maintenanceForm.warning_percent}
+                            onChange={(e) =>
+                              setMaintenanceForm({
+                                ...maintenanceForm,
+                                warning_percent: e.target.value,
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <textarea
+                        className="input textarea"
+                        placeholder="Maintenance notes..."
+                        value={maintenanceForm.notes}
+                        onChange={(e) =>
+                          setMaintenanceForm({
+                            ...maintenanceForm,
+                            notes: e.target.value,
+                          })
+                        }
+                      />
+
+                      <button
+                        className="primary-button"
+                        onClick={addMaintenanceEvent}
+                      >
+                        Save Maintenance Event
+                      </button>
+                    </div>
+                  )}
+                </section>
+              )}
+  </>);
   return (
     <div className="app-shell">
       <div className="dashboard">
@@ -1580,14 +2111,17 @@ function Tracker() {
             </>
           ) : (
             <>
-              {canManageMaintenance()&&<QuickSummary plane={selectedAircraft} setup={()=>startSetup(selectedAircraft)}/>}
+              {!personal&&canManageMaintenance()&&<QuickSummary plane={selectedAircraft} setup={()=>startSetup(selectedAircraft)}/>}
               {!personal&&<Estimates plane={selectedAircraft}/>}
               {personal ? <OwnerOverview review={reviewIssues} reload={loadMaintenanceEvents} key={selectedAircraft.id} plane={selectedAircraft}
                 status={aircraftStatus} issues={discrepancies} events={maintenanceEvents}
                 checks={checks} manage={manageAircraft} editable={canManageMaintenance()}
                 setup={()=>startSetup(selectedAircraft)} maintenance={()=>goToPlane("maintenance-detail")}
                 classify={getMaintenanceStatus} report={canAddDiscrepancy()}
-                flightOpen={showFlightForm} reportOpen={showDiscrepancyForm} />
+                flightOpen={showFlightForm} reportOpen={showDiscrepancyForm}
+                toggleReport={()=>setShowDiscrepancyForm(v=>!v)}
+                flight={renderFlight()} reportForm={canAddDiscrepancy()&&renderReport()}
+                maintenanceForm={renderMaintenance()} />
                 : <>              <section className="hero-grid">
                 <div className="card">
                   <div className="eyebrow">AIRCRAFT DASHBOARD</div>
@@ -1731,204 +2265,7 @@ function Tracker() {
               </section>
 
 </>}
-              <section className="card">
-                <div className="section-header-row">
-                  <div>
-                    <h2 className="section-title">Flight Log</h2>
-                    <p className="section-text">
-                      Recent flights, flight hours, landings, and crew tracking.
-                    </p>
-                  </div>
-
-                  <button id="ss-flight"
-                    className="small-button"
-                    onClick={() => {
-                      if(!showFlightForm){
-                        setEditingFlightId(null);setAddFlightDiscrepancy(false);
-                        setFlightDiscrepancyForm({title:"",description:"",category:"other",severity:"yellow",is_grounding:false});
-                        setFlightForm(newFlightForm(selectedAircraft,flightLogs));
-                      }
-                      setShowFlightForm(!showFlightForm);
-                    }}
-                  >
-                    {showFlightForm ? "Close" : "+ Add Flight"}
-                  </button>
-                </div>
-
-                {showFlightForm && (
-                  <>
-                    <FlightFields a={selectedAircraft} f={flightForm} set={setFlightForm} edit={!!editingFlightId} preview={preview} busy={savingFlight}/>
-                    <div className="flight-form-actions">
-                      <button
-                        className="primary-button"
-                        onClick={saveFlightLog}
-                        disabled={savingFlight}
-                      >
-                        {savingFlight ? "Saving..." : editingFlightId?"Save changes":"Save Flight"}
-                      </button>
-
-                      {!editingFlightId&&<button
-                        className="secondary-button flight-discrepancy-button"
-                        type="button"
-                        onClick={() =>
-                          setAddFlightDiscrepancy(!addFlightDiscrepancy)
-                        }
-                      >
-                        {addFlightDiscrepancy
-                          ? "Remove Discrepancy"
-                          : "+ Add Discrepancy to Flight"}
-                      </button>}
-                    </div>
-                  </>
-                )}
-
-                {addFlightDiscrepancy && (
-                  <div className="collapsible-form">
-                    <div className="form-grid">
-                      <label>Discrepancy title<input
-                        className="input"
-                        placeholder="Discrepancy Title"
-                        value={flightDiscrepancyForm.title}
-                        onChange={(e) =>
-                          setFlightDiscrepancyForm({
-                            ...flightDiscrepancyForm,
-                            title: e.target.value,
-                          })
-                        }
-                      /></label>
-
-                      <label>Category<select
-                        className="input"
-                        value={flightDiscrepancyForm.category}
-                        onChange={(e) =>
-                          setFlightDiscrepancyForm({
-                            ...flightDiscrepancyForm,
-                            category: e.target.value,
-                          })
-                        }
-                      >
-                        <option value="airframe">Airframe</option>
-                        <option value="avionics">Avionics</option>
-                        <option value="electrical">Electrical</option>
-                        <option value="engine">Engine</option>
-                        <option value="propeller">Propeller</option>
-                        <option value="landing_gear">Landing Gear</option>
-                        <option value="fuel">Fuel System</option>
-                        <option value="other">Other</option>
-                      </select></label>
-
-                      <label>Severity<select
-                        className="input"
-                        value={flightDiscrepancyForm.severity}
-                        onChange={(e) =>
-                          setFlightDiscrepancyForm({
-                            ...flightDiscrepancyForm,
-                            severity: e.target.value, is_grounding:e.target.value==="red",
-                          })
-                        }
-                      >
-                        <option value="yellow">Yellow — Non-grounding</option>
-                        <option value="red">
-                          Red — Grounding / Do Not Fly
-                        </option>
-                      </select></label>
-                    </div>
-
-                    <label>Description<textarea
-                      className="input textarea"
-                      placeholder="Describe discrepancy from this flight..."
-                      value={flightDiscrepancyForm.description}
-                      onChange={(e) =>
-                        setFlightDiscrepancyForm({
-                          ...flightDiscrepancyForm,
-                          description: e.target.value,
-                        })
-                      }
-                    /></label>
-                  </div>
-                )}
-
-                {flightLogs.length === 0 ? (
-                  <div className="empty-small">
-                    No flight logs recorded yet.
-                  </div>
-                ) : (
-                  <div className="flight-log-table">
-                    <div className="flight-log-header">
-                      <div>Status</div>
-                      <div>Date</div>
-                      <div>Route</div>
-                      <div>Crew</div>
-                      <div>Hobbs</div>
-                      <div>Tach</div>
-                      <div>Time</div>
-                      <div>Landings</div>
-                      <div>Actions</div>
-                    </div>
-
-                    {flightLogs.slice(0, 3).map((flight) => (
-                      <div className="flight-log-row" key={flight.id}>
-                        <div>
-                          <span
-                            className={
-                              "flight-status-dot " +
-                              getFlightStatusColor(flight)
-                            }
-                            title={
-                              getFlightStatusColor(flight) === "green"
-                                ? "No linked discrepancies"
-                                : getFlightStatusColor(flight) === "yellow"
-                                  ? "Linked non-grounding discrepancy"
-                                  : "Linked grounding or red discrepancy"
-                            }
-                          />
-                        </div>
-
-                        <div>{flight.flight_date || "—"}</div>
-
-                        <div>
-                          <strong>
-                            {flight.departure || "—"} →{" "}
-                            {flight.destination || "—"}
-                          </strong>
-                        </div>
-
-                        <div>
-                          {flight.pilot || "—"}
-                          {flight.copilot ? " / " + flight.copilot : ""}
-                        </div>
-
-                        <div>
-                          {flight.hobbs_out || "—"} → {flight.hobbs_in || "—"}
-                        </div>
-
-                        <div>
-                          {flight.tach_out || "—"} → {flight.tach_in || "—"}
-                        </div>
-
-                        <div>{flight.flight_time || "—"} hrs</div>
-
-                        <div>{flight.landings || 0}</div>
-                        <div>
-                          <button
-                            type="button"
-                            className="small-button"
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setSelectedFlightLog(flight);
-                              setShowFlightDetails(true);
-                            }}
-                          >
-                            Details
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-
+              {!personal && <>{renderFlight()}
               {canAddDiscrepancy() && (
                 <section className="card">
                   <div className="section-header-row">
@@ -1950,351 +2287,12 @@ function Tracker() {
                     </button>
                   </div>
 
-                  {showDiscrepancyForm && (
-                    <div className="collapsible-form">
-                      <div className="form-grid">
-                        <input
-                          className="input"
-                          placeholder="Short Title"
-                          value={discrepancyForm.title}
-                          onChange={(e) =>
-                            setDiscrepancyForm({
-                              ...discrepancyForm,
-                              title: e.target.value,
-                            })
-                          }
-                        />
-
-                        <select
-                          className="input"
-                          value={discrepancyForm.category}
-                          onChange={(e) =>
-                            setDiscrepancyForm({
-                              ...discrepancyForm,
-                              category: e.target.value,
-                            })
-                          }
-                        >
-                          <option value="airframe">Airframe</option>
-                          <option value="avionics">Avionics</option>
-                          <option value="electrical">Electrical</option>
-                          <option value="engine">Engine</option>
-                          <option value="propeller">Propeller</option>
-                          <option value="landing_gear">Landing Gear</option>
-                          <option value="environmental">
-                            Environmental / Cabin
-                          </option>
-                          <option value="fuel">Fuel System</option>
-                          <option value="hydraulic">Hydraulic System</option>
-                          <option value="documentation">Documentation</option>
-                          <option value="other">Other</option>
-                        </select>
-
-                        <select
-                          className="input"
-                          value={discrepancyForm.severity}
-                          onChange={(e) =>
-                            setDiscrepancyForm({
-                              ...discrepancyForm,
-                              severity: e.target.value, is_grounding:e.target.value==="red",
-                            })
-                          }
-                        >
-                          <option value="yellow">Yellow — Non-grounding</option>
-                          <option value="red">
-                            Red — Grounding / Do Not Fly
-                          </option>
-                        </select>
-                      </div>
-
-                      <textarea
-                        className="input textarea"
-                        placeholder="Describe the discrepancy..."
-                        value={discrepancyForm.description}
-                        onChange={(e) =>
-                          setDiscrepancyForm({
-                            ...discrepancyForm,
-                            description: e.target.value,
-                          })
-                        }
-                      />
-
-                      <div className="discrepancy-actions">
-                        <button
-                          className="primary-button"
-                          onClick={addDiscrepancy}
-                        >
-                          Save Discrepancy
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                  {renderReport()}
                 </section>
               )}
 
-              {canManageMaintenance() && (
-                <section className="card">
-                  <div className="section-header-row">
-                    <div>
-                      <h2 className="section-title">Maintenance</h2>
-                      <p className="section-text">
-                        Track recurring or one-time maintenance requirements
-                        such as oil changes, annual inspections, IFR/static
-                        checks, ELT batteries, engine events, or propeller
-                        events.
-                      </p>
-                    </div>
-
-                    <button
-                      className="secondary-button"
-                      onClick={() =>
-                        setShowMaintenanceForm(!showMaintenanceForm)
-                      }
-                    >
-                      {showMaintenanceForm
-                        ? "Cancel"
-                        : "+ Add Maintenance Event"}
-                    </button>
-                  </div>
-
-                  {showMaintenanceForm && (
-                    <div className="collapsible-form">
-                      <div className="maintenance-grid">
-                        <input
-                          className="input"
-                          placeholder="Item Name, e.g. Oil Change"
-                          value={maintenanceForm.item_name}
-                          onChange={(e) =>
-                            setMaintenanceForm({
-                              ...maintenanceForm,
-                              item_name: e.target.value,
-                            })
-                          }
-                        />
-
-                        <select
-                          className="input"
-                          value={maintenanceForm.component}
-                          onChange={(e) =>
-                            setMaintenanceForm({
-                              ...maintenanceForm,
-                              component: e.target.value,
-                            })
-                          }
-                        >
-                          <option value="airframe">Airframe</option>
-                          {ssSaved(selectedAircraft)?.confirmed && ssSaved(selectedAircraft).values.engines==="1" ? <>
-                            <option value="engine">Engine</option>
-                            {ssSaved(selectedAircraft).values.prop!=="None" && <option value="propeller">Propeller</option>}
-                          </> : <>
-                          <option value="left_engine">Left Engine</option>
-                          <option value="right_engine">Right Engine</option>
-                          <option value="left_prop">Left Propeller</option>
-                          <option value="right_prop">Right Propeller</option>
-                          </>}
-                          <option value="avionics">Avionics</option>
-                          <option value="other">Other</option>
-                        </select>
-
-                        <select
-                          className="input"
-                          value={maintenanceForm.item_type}
-                          onChange={(e) =>
-                            setMaintenanceForm({
-                              ...maintenanceForm,
-                              item_type: e.target.value,
-                            })
-                          }
-                        >
-                          <option value="inspection">Inspection</option>
-                          <option value="service">Service</option>
-                          <option value="replacement">Replacement</option>
-                          <option value="overhaul">Overhaul</option>
-                          <option value="compliance">Compliance</option>
-                        </select>
-
-                        <select
-                          className="input"
-                          value={maintenanceForm.category}
-                          onChange={(e) =>
-                            setMaintenanceForm({
-                              ...maintenanceForm,
-                              category: e.target.value,
-                            })
-                          }
-                        >
-                          <option value="maintenance">Maintenance</option>
-                          <option value="inspection">Inspection</option>
-                          <option value="certification">Certification</option>
-                          <option value="engine">Engine</option>
-                          <option value="propeller">Propeller</option>
-                          <option value="avionics">Avionics</option>
-                          <option value="other">Other</option>
-                        </select>
-
-                        <select
-                          className="input"
-                          value={maintenanceForm.interval_type}
-                          onChange={(e) =>
-                            setMaintenanceForm({
-                              ...maintenanceForm,
-                              interval_type: e.target.value,
-                            })
-                          }
-                        >
-                          <option value="hours">Hours</option>
-                          <option value="months">Months / Date</option>
-                          <option value="both">Hours and Date</option>
-                        </select>
-
-                        <div>
-                          <div className="field-label">Last Completed Date</div>
-                          <input
-                            className="input"
-                            type="date"
-                            value={maintenanceForm.last_completed_date}
-                            onChange={(e) => {
-                              const lastDate = e.target.value;
-
-                              setMaintenanceForm({
-                                ...maintenanceForm,
-                                last_completed_date: lastDate,
-                                due_date: calculateDueDate(
-                                  lastDate,
-                                  maintenanceForm.interval_months,
-                                ),
-                              });
-                            }}
-                          />
-                        </div>
-
-                        <div>
-                          <div className="field-label">Last Completed Tach</div>
-                          <input
-                            className="input"
-                            placeholder="e.g. 3673"
-                            value={maintenanceForm.last_completed_tach}
-                            onChange={(e) =>
-                              setMaintenanceForm({
-                                ...maintenanceForm,
-                                last_completed_tach: e.target.value,
-                              })
-                            }
-                          />
-                        </div>
-
-                        <div>
-                          <div className="field-label">Interval Hours</div>
-                          <input
-                            className="input"
-                            placeholder="e.g. 50"
-                            value={maintenanceForm.interval_hours}
-                            onChange={(e) => {
-                              const intervalHours = e.target.value;
-
-                              setMaintenanceForm({
-                                ...maintenanceForm,
-                                interval_hours: intervalHours,
-                                due_tach: calculateDueTach(
-                                  maintenanceForm.last_completed_tach,
-                                  intervalHours,
-                                ),
-                              });
-                            }}
-                          />
-                        </div>
-
-                        <div>
-                          <div className="field-label">Interval Months</div>
-                          <input
-                            className="input"
-                            placeholder="e.g. 12"
-                            value={maintenanceForm.interval_months}
-                            onChange={(e) => {
-                              const intervalMonths = e.target.value;
-
-                              setMaintenanceForm({
-                                ...maintenanceForm,
-                                interval_months: intervalMonths,
-                                due_date: calculateDueDate(
-                                  maintenanceForm.last_completed_date,
-                                  intervalMonths,
-                                ),
-                              });
-                            }}
-                          />
-                        </div>
-
-                        <div>
-                          <div className="field-label">Due Tach</div>
-                          <input
-                            className="input"
-                            placeholder="Auto or manual"
-                            value={maintenanceForm.due_tach}
-                            onChange={(e) =>
-                              setMaintenanceForm({
-                                ...maintenanceForm,
-                                due_tach: e.target.value,
-                              })
-                            }
-                          />
-                        </div>
-
-                        <div>
-                          <div className="field-label">Due Date</div>
-                          <input
-                            className="input"
-                            type="date"
-                            value={maintenanceForm.due_date}
-                            onChange={(e) =>
-                              setMaintenanceForm({
-                                ...maintenanceForm,
-                                due_date: e.target.value,
-                              })
-                            }
-                          />
-                        </div>
-
-                        <div>
-                          <div className="field-label">
-                            Yellow Warning Threshold (%)
-                          </div>
-                          <input
-                            className="input"
-                            placeholder="e.g. 5"
-                            value={maintenanceForm.warning_percent}
-                            onChange={(e) =>
-                              setMaintenanceForm({
-                                ...maintenanceForm,
-                                warning_percent: e.target.value,
-                              })
-                            }
-                          />
-                        </div>
-                      </div>
-
-                      <textarea
-                        className="input textarea"
-                        placeholder="Maintenance notes..."
-                        value={maintenanceForm.notes}
-                        onChange={(e) =>
-                          setMaintenanceForm({
-                            ...maintenanceForm,
-                            notes: e.target.value,
-                          })
-                        }
-                      />
-
-                      <button
-                        className="primary-button"
-                        onClick={addMaintenanceEvent}
-                      >
-                        Save Maintenance Event
-                      </button>
-                    </div>
-                  )}
-                </section>
-              )}
+              {renderMaintenance()}
+              </>}
               <section className="card">
                 <h2 className="section-title">Aircraft Documents</h2>
 
@@ -2938,7 +2936,7 @@ function planFlag(e,tach,now,limits){
   const rank=hit(-1,-0.01)?0:hit(0,0)?1:hit(sd,sh)?2:hit(pd,ph)?3:missing?4:5;
   const detail=[d!==null&&dt.toLocaleDateString("en-US",{timeZone:"UTC",month:"short",day:"numeric",year:"numeric"})+" · "+(d===0?"Today":Math.abs(d)+" days "+(d<0?"overdue":"left")),
     h!==null&&"Tach "+Number(e.due_tach).toLocaleString("en-US")+" · "+Math.abs(h)+" hrs "+(h<0?"overdue":"left"),missing&&rank!==4&&"Missing data"].filter(Boolean);
-  return {rank,detail,label:["Overdue","Due now","Due soon","Plan maintenance","Missing data","Upcoming"][rank],color:["#ff8989","#ff8989","#ffad67","#ffdb68","#bdcde1","#72baff"][rank]};
+  return {rank,h,detail,label:["Overdue","Due now","Due soon","Plan maintenance","Missing data","Upcoming"][rank],color:["#ff8989","#ff8989","#ffad67","#ffdb68","#bdcde1","#72baff"][rank]};
 }
 
 function isoToday(now=new Date()){
@@ -3003,7 +3001,18 @@ function Booking({e,editable,reload}){
   </div>
 }
 
-function OwnerOverview({review,reload,plane,status,issues,events,checks,manage,editable,setup,maintenance,classify,report,flightOpen,reportOpen}){
+function threeMonthEnd(now){
+  const y=now.getFullYear(), m=now.getMonth()+3;
+  const day=Math.min(now.getDate(),new Date(y,m+1,0).getDate());
+  return isoToday(new Date(y,m,day,12));
+}
+function inPreview(e,end,planHours){
+  const a=e.ss_booking;
+  return e.flag.rank<=3 || e.flag.rank===4 || e.flag.detail.includes("Missing data") ||
+    (e.due_date && e.due_date<=end) || (e.flag.h!==null && e.flag.h<=planHours) ||
+    (a && (a.started || !displayDate(a.date) || a.date<=end));
+}
+function OwnerOverview({review,reload,plane,status,issues,events,checks,manage,editable,setup,maintenance,classify,report,flightOpen,reportOpen,toggleReport,flight,reportForm,maintenanceForm}){
   function jump(id,open){
     const button=document.getElementById(id);
     if(!button)return;
@@ -3021,6 +3030,8 @@ function OwnerOverview({review,reload,plane,status,issues,events,checks,manage,e
     a.flag.rank-b.flag.rank ||
     (a.due_date||"9999").localeCompare(b.due_date||"9999") ||
     (a.due_tach??Infinity)-(b.due_tach??Infinity));
+  const horizon=threeMonthEnd(now);
+  const upcoming=rows.filter(e=>inPreview(e,horizon,limits[1]));
   const [engineNote,setEngineNote]=useState("Checking engine records");
   const gaps=[status.note,editable?engineNote:"Engine data not checked",rows.some(e=>e.flag.rank===4||e.flag.detail.includes("Missing data"))?"Review maintenance data":""].filter(Boolean);
   const {color:tone,label:badge,message}=recordStatus(issues,events,plane.current_tach,!status.unavailable,now);
@@ -3036,7 +3047,7 @@ function OwnerOverview({review,reload,plane,status,issues,events,checks,manage,e
     .so p{margin-top:10px}.so .so-value{font-size:24px}.so .so-status{padding:7px 13px;border:1px solid;border-radius:24px;font-weight:bold}
     .so-row,.so-bar{border-top:1px solid #ffffff21;padding-top:13px;margin-top:13px}
     .so-row span:last-child{text-align:right}.so button{border-radius:10px;background:#142f51;color:#e5f3ff;border:1px solid #43658a;padding:10px 14px;cursor:pointer;font-weight:700;min-height:42px}
-    .so button:first-child{background:#155cc1;color:white}.so button:hover{border-color:#8acfff}
+    .so button:first-child:not(.secondary-button){background:#155cc1;color:white}.so button:hover{border-color:#8acfff}
     .so .so-actions{display:flex;gap:9px;flex-wrap:wrap}.so .so-full{grid-column:1/-1}
     @media(max-width:760px){.so{grid-template-columns:1fr;gap:10px}.so .card{padding:17px}.so h1{font-size:28px}.so .so-value{font-size:20px}.so .so-actions{width:100%}.so button{flex:1}}
     `}</style>
@@ -3052,23 +3063,27 @@ function OwnerOverview({review,reload,plane,status,issues,events,checks,manage,e
       <div className="so-bar">
         <div className="so-actions">
           <button onClick={()=>jump("ss-flight",flightOpen)}>+ Add flight</button>
-          {report && <button onClick={()=>jump("ss-report",reportOpen)}>Report discrepancy</button>}
+
           {editable && status.incomplete && <button onClick={setup}>Complete Aircraft Setup</button>}
         </div>
         <button onClick={manage}>Manage aircraft</button>
       </div>
     </section>
+    <section className="card so-full"><div className="so-line"><h2>Open discrepancies{checks.issues===plane.id?" · "+issues.length:""}</h2>
+      <div className="so-actions">
+        {report&&<button id="ss-report" aria-expanded={reportOpen} onClick={toggleReport}>{reportOpen?"Cancel":"+ Add discrepancy"}</button>}
+        {editable&&<button onClick={review}>Review discrepancies →</button>}
+      </div></div>
+      {checks.issues!==plane.id?<p>Discrepancies not yet available.</p>:!issues.length?<p>None recorded.</p>:
+        [...issues].sort((a,b)=>Number(b.is_grounding||b.severity==="red")-Number(a.is_grounding||a.severity==="red")).map(i=>
+        <div key={i.id} className="so-row"><b>{i.title||i.description||"Untitled discrepancy"}</b><span style={{color:tones[i.is_grounding||i.severity==="red"?"red":"yellow"]}}>{i.is_grounding||i.severity==="red"?"Grounding":"Non-grounding"}</span></div>)}
+    {reportForm}
+    </section>
+    <div className="so-full" style={{minWidth:0}}>{flight}</div>
     <section className="card">
-      <div className="so-line"><h2>Maintenance planner</h2><button onClick={maintenance}>Full schedule →</button></div>
-      <Estimates plane={plane}/>
-      <details style={{marginTop:14}}><summary style={{cursor:"pointer"}}>Planning alerts · {limits[0]} days / {limits[1]} hrs</summary>
-      <p>Either limit triggers an alert. These settings apply to this dashboard on this device only.</p>
-      <form onSubmit={ev=>{ev.preventDefault();const v=Array.from(new FormData(ev.currentTarget).values(),Number);
-      if(v[0]<=v[2]||v[1]<=v[3])return alert("Planning thresholds must exceed due soon thresholds.");
-      try{localStorage.setItem("ss-plan:"+plane.id,JSON.stringify(v));setLimits(v);ev.currentTarget.closest("details").open=false}catch{alert("Device storage unavailable.")}}}>
-      {["Plan · days","Plan · hrs","Due soon · days","Due soon · hrs"].map((label,i)=><label className="so-line" key={label}>{label}<input name={"v"+i} type="number" style={{width:95,padding:8}} min={1} required defaultValue={limits[i]}/></label>)}
-      <button>Save thresholds</button></form></details>
-      {checks.events!==plane.id?<p>Schedule not yet available.</p>:!rows.length?<p>No active items recorded.</p>:rows.map(e=>
+      <div className="so-line"><h2>Maintenance · Next 3 months</h2><button onClick={maintenance}>Full schedule →</button></div>
+      <small style={{marginTop:8}}>Through {displayDate(horizon)} · Also shows overdue work, planning alerts and items missing data.</small>
+      {checks.events!==plane.id?<p>Schedule not yet available.</p>:!upcoming.length?<p>No tracked work due in the next 3 months.</p>:upcoming.map(e=>
         <article key={e.id} style={{borderTop:"1px solid #ffffff23",marginTop:15,paddingTop:15}}>
           <div className="so-line"><b>{e.item_name.replace(/ · [a-f0-9]{6}$/i,"").replace(/ · (left|right) · /i,(_,side)=>" · "+side[0].toUpperCase()+side.slice(1)+" · ")}</b><PlannerBadge e={e}/></div>
           {e.flag.detail.map(line=><small key={line}>{line}</small>)}{e.due_date&&e.due_tach!=null&&<small>Whichever occurs first</small>}
@@ -3078,12 +3093,19 @@ function OwnerOverview({review,reload,plane,status,issues,events,checks,manage,e
     <section className="card"><h2>{(ssSaved(plane)?.confirmed ? ssSaved(plane).values : ssMatch(plane)?.values)?.engines==="1"?"Engine":"Engines"} · time since overhaul</h2>
       {editable?<EngineReadings plane={plane} report={setEngineNote}/>:<p>Maintenance access required.</p>}
     </section>
-    <section className="card so-full"><h2>Open discrepancies{checks.issues===plane.id?" · "+issues.length:""}</h2>
-      {checks.issues!==plane.id?<p>Discrepancies not yet available.</p>:!issues.length?<p>None recorded.</p>:
-        [...issues].sort((a,b)=>Number(b.is_grounding||b.severity==="red")-Number(a.is_grounding||a.severity==="red")).map(i=>
-        <div key={i.id} className="so-row"><b>{i.title||i.description||"Untitled discrepancy"}</b><span style={{color:tones[i.is_grounding||i.severity==="red"?"red":"yellow"]}}>{i.is_grounding||i.severity==="red"?"Grounding":"Non-grounding"}</span></div>)}
-    {editable&&<button onClick={review}>Review discrepancies →</button>}
-    </section>
+    <details className="card so-full">
+      <summary style={{cursor:"pointer",fontWeight:700}}>Maintenance settings &amp; setup estimates</summary>
+      {editable&&<QuickSummary plane={plane} setup={setup}/>}
+      <Estimates plane={plane}/>
+      <details style={{marginTop:14}}><summary style={{cursor:"pointer"}}>Planning alerts · {limits[0]} days / {limits[1]} hrs</summary>
+      <p>Either limit triggers an alert. These settings apply to this dashboard on this device only.</p>
+      <form onSubmit={ev=>{ev.preventDefault();const v=Array.from(new FormData(ev.currentTarget).values(),Number);
+      if(v[0]<=v[2]||v[1]<=v[3])return alert("Planning thresholds must exceed due soon thresholds.");
+      try{localStorage.setItem("ss-plan:"+plane.id,JSON.stringify(v));setLimits(v);ev.currentTarget.closest("details").open=false}catch{alert("Device storage unavailable.")}}}>
+      {["Plan · days","Plan · hrs","Due soon · days","Due soon · hrs"].map((label,i)=><label className="so-line" key={label}>{label}<input name={"v"+i} type="number" style={{width:95,padding:8}} min={1} required defaultValue={limits[i]}/></label>)}
+      <button>Save thresholds</button></form></details>
+    </details>
+    {editable&&<div className="so-full" style={{minWidth:0}}>{maintenanceForm}</div>}
   </div>
 }
 
