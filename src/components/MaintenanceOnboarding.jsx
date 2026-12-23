@@ -16,7 +16,7 @@ async function read(request) {
   return data;
 }
 export default function MaintenanceOnboarding({
-  initialEvent, startOpen, issues, issueRequest, refreshIssues,
+  initialEvent, startOpen, issues, issueRequest, scheduleTools, refreshIssues,
   aircraft,
   company,
   onApproved,
@@ -24,11 +24,11 @@ export default function MaintenanceOnboarding({
   return (
     <Plan
       key={aircraft.id}
-      {...{ aircraft, company, onApproved, initialEvent, startOpen, issues, issueRequest, refreshIssues }}
+      {...{ aircraft, company, onApproved, initialEvent, startOpen, issues, issueRequest, scheduleTools, refreshIssues }}
     />
   );
 }
-function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, issueRequest, refreshIssues }) {
+function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, issueRequest, scheduleTools, refreshIssues }) {
   const [history, H] = useState(issueRequest?3:0);
   useEffect(()=>{if(issueRequest) H(3)},[issueRequest]);
   const [book, K] = useState(null);
@@ -502,6 +502,7 @@ function Plan({ aircraft, company, onApproved, initialEvent, startOpen, issues, 
           !fault && <p>Loading history…</p>
         ))}
       <div hidden={history !== 0}>
+        {scheduleTools}
         <Schedule
           rows={rows}
           parts={parts}
@@ -2294,7 +2295,7 @@ function Lifecycle({ aircraft, parts, rows, book, setup, openSetup }) {
     <section>
       <h3>Components · {aircraft.tail_number}</h3>
       <small>
-        Planning estimates only. Enter verified intervals for each unit. These
+        Planning estimates only. Calendar limits may occur earlier. Enter verified intervals for each unit. These
         targets do not change the maintenance schedule or aircraft meters.
       </small>
       {err && (
@@ -2413,6 +2414,7 @@ function Lifecycle({ aircraft, parts, rows, book, setup, openSetup }) {
                     {rate == null ? "Reserve unknown" : usd(rate) + "/hr"}
                   </div>
                 </div>
+                {!mag&&["engine","propeller"].includes(c.component_type)&&!changed&&<TboBar left={left} limit={d.limit} manual={manual}/>}
                 {d.hours && hours == null && (
                   <p>
                     Check the selected meter and baseline. No hours estimated.
@@ -2598,19 +2600,29 @@ function engineRow(c,records,plane){
  const gaps=[!c.serial_number&&"serial",!known&&"baseline",!(Number(d.limit)>0)&&"TBO target"].filter(Boolean);
  return {c,d,last,changed,known,gaps,...p};
 }
+function TboBar({left,limit,manual}){
+ if(!Number.isFinite(left)||!(Number(limit)>0))return null;
+ const pct=Math.max(0,Math.min(100,100*left/Number(limit)));
+ return <div style={{marginBlock:12}}>
+   <small style={{color:left<=0?"#ff9393":"#bddeff"}}>{pct.toFixed(1)}% TBO remaining{manual?" at baseline":""}</small>
+   <div aria-hidden="true" style={{height:7,background:"#314966",borderRadius:8,overflow:"hidden",marginTop:5}}>
+     <div style={{width:pct+"%",height:"100%",background:"#64baff",borderRadius:8}}/>
+   </div>
+ </div>
+}
 export function EngineReadings({plane,report}){
  const [result,set]=useState(null),[edit,choose]=useState(null),[busy,lock]=useState(false),[error,warn]=useState("");
  useEffect(()=>{
    let live=true;
    Promise.all([
-     read(db.from("aircraft_components").select("*").eq("aircraft_id",plane.id).eq("component_type","engine")),
+     read(db.from("aircraft_components").select("*").eq("aircraft_id",plane.id).in("component_type",["engine","propeller"])),
      read(db.rpc("mx_lifecycle",{aid:String(plane.id),payload:null}))
    ]).then(([parts,records])=>{if(live)set({parts,records:records||[]})}).catch(()=>{if(live)set({failed:true})});
    return ()=>{live=false};
  },[plane.id]);
- const rows=(result?.parts||[]).map(c=>engineRow(c,result.records,plane));
- const gaps=rows.filter(r=>r.gaps.length).map(r=>(r.c.position||"Engine")+": "+r.gaps.join(", "));
- const note=!result?"Checking engines":result.failed?"Engine records unavailable":!rows.length?"No engines recorded":gaps.length?"Incomplete · "+gaps.join(" · "):"";
+ const rows=[...(result?.parts||[])].sort((a,b)=>a.component_type.localeCompare(b.component_type)||(a.position||"").localeCompare(b.position||"")).map(c=>engineRow(c,result.records,plane));
+ const gaps=rows.filter(r=>r.gaps.length).map(r=>(r.c.position||"")+" "+r.c.component_type+": "+r.gaps.join(", "));
+ const note=!result?"Checking components":result.failed?"Component records unavailable":!rows.length?"No components recorded":!rows.some(r=>r.c.component_type==="engine")?"No engine recorded":gaps.length?"Incomplete · "+gaps.join(" · "):"";
  useEffect(()=>{report?.(note)},[note,report]);
  if(!rows.length)return <p>{note}</p>;
  async function save(ev,r){
@@ -2632,20 +2644,22 @@ export function EngineReadings({plane,report}){
  }
  return <>{rows.map(r=>{
   const {c,d,hours,left,manual,known,changed}=r;
+  const prop=c.component_type==="propeller";
   return <article key={c.id} style={{marginTop:16,borderTop:"1px solid #ffffff22",paddingTop:14}}>
-    <div className="so-line"><b style={{textTransform:"capitalize"}}>{c.position||"Engine"} · {c.model}</b>
+    <div className="so-line"><b style={{textTransform:"capitalize"}}>{c.position} {prop?"Propeller":"Engine"} · {c.model}</b>
     <small>S/N {c.serial_number||"not entered"}</small></div>
     <div className="so-line" style={{margin:"12px 0"}}>
-      <div><small>SMOH</small><b>{known?hours.toFixed(1)+" h":"Unknown"}</b></div>
+      <div><small>{prop?"TSO":"SMOH"}</small><b>{known?hours.toFixed(1)+" h":"Unknown"}</b></div>
       <div><small>TBO target</small><b>{+d.limit>0?d.limit+" h":"Not set"}</b></div>
       <div><small>{manual?"Remaining at baseline":"Hours to TBO"}</small><b style={{color:known&&left!=null&&left<=0?"#ff8989":undefined}}>{known&&Number.isFinite(left)?Math.abs(left).toFixed(1)+(left<0?" h over":" h"):"—"}</b></div>
     </div>
-    {known&&<small>{manual?"Manual snapshot":"Meter estimate · baseline"} · {new Date(d.asof+"T00:00:00Z").toLocaleDateString("en-US",{timeZone:"UTC",month:"short",day:"numeric",year:"numeric"})}</small>}
-    {changed?<p>Engine identity changed. Verify the installation under Maintenance → Components.</p>:edit===c.id?
+    {known&&<TboBar left={left} limit={d.limit} manual={manual}/>}
+    {known&&manual&&<small>{manual?"Manual snapshot":"Meter estimate · baseline"} · {new Date(d.asof+"T00:00:00Z").toLocaleDateString("en-US",{timeZone:"UTC",month:"short",day:"numeric",year:"numeric"})}</small>}
+    {changed?<p>Component identity changed. Verify the installation under Maintenance → Components.</p>:prop?(known?null:<small>Set baseline in Maintenance → Components.</small>):edit===c.id?
      <Baseline {...{r,plane,busy,error}} save={save} cancel={()=>choose(null)}/>:
      <button type="button" disabled={!!edit} onClick={()=>{choose(c.id);warn("")}}>{known?"Edit":"Set"} {c.position} baseline</button>}
    </article>
- })}<small style={{marginTop:12}}>Planning estimates only. Calendar limits may occur earlier. Manage serial numbers and calendar targets in Components.</small></>;
+ })}</>;
 }
 function Baseline({r,plane,busy,error,save,cancel}){
  const {d}=r;

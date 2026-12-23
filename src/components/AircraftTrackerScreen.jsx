@@ -336,8 +336,8 @@ function Tracker() {
       pilot: flight.pilot || "",
       copilot: flight.copilot || "",
       flight_date: flight.flight_date || "",
-      departure: flight.departure || "",
-      destination: flight.destination || "",
+      departure: flight.departure?.toUpperCase() || "",
+      destination: flight.destination?.toUpperCase() || "",
       hobbs_out: flight.hobbs_out || "",
       hobbs_in: flight.hobbs_in || "",
       tach_out: flight.tach_out || "",
@@ -786,6 +786,7 @@ function Tracker() {
     });
 
     loadMaintenanceEvents(selectedAircraft.id);
+    bumpEvents(n=>n+1);
     setShowMaintenanceForm(false);
   }
 
@@ -961,7 +962,7 @@ function Tracker() {
     if(!f.flight_date||!Number.isInteger(Number(f.landings))||Number(f.landings)<0)return alert("Check flight date and landings.");
     if(!editingFlightId&&preview.error)return alert(preview.error);
     if(addFlightDiscrepancy&&!flightDiscrepancyForm.title.trim())return alert("Enter a discrepancy title.");
-    const meta={pilot:f.pilot,copilot:f.copilot||null,flight_date:f.flight_date,departure:f.departure,destination:f.destination,landings:Number(f.landings),notes:f.notes};
+    const meta={pilot:f.pilot,copilot:f.copilot||null,flight_date:f.flight_date,departure:f.departure?.trim().toUpperCase(),destination:f.destination?.trim().toUpperCase(),landings:Number(f.landings),notes:f.notes};
     setSavingFlight(true);
     try{
       const {data,error}=editingFlightId
@@ -1008,6 +1009,7 @@ function Tracker() {
     loadDiscrepancies(selectedAircraft.id);
   }
 
+  const [eventVersion,bumpEvents]=useState(0);
   const personal = company?.workspaceType === "Individual";
   const single = personal && aircraft.length === 1;
   function goToPlane(view) {
@@ -1270,8 +1272,8 @@ function Tracker() {
 
                         <div>
                           <strong>
-                            {flight.departure || "—"} →{" "}
-                            {flight.destination || "—"}
+                            {flight.departure?.toUpperCase() || "—"} →{" "}
+                            {flight.destination?.toUpperCase() || "—"}
                           </strong>
                         </div>
 
@@ -2094,11 +2096,12 @@ function Tracker() {
                   </div>
                   {canManageMaintenance() && (
                     <MaintenanceOnboarding
+                      scheduleTools={personal?<><PlanningSettings plane={selectedAircraft} setup={()=>startSetup(selectedAircraft)}/>{renderMaintenance()}</>:null}
                       issueRequest={issueRequest?.id===selectedAircraft.id?issueRequest:null}
                       issues={checks.issues===selectedAircraft.id?discrepancies:null}
                       refreshIssues={()=>loadDiscrepancies(selectedAircraft.id)}
                       initialEvent={completionId} startOpen={setupTarget===selectedAircraft.id}
-                      key={selectedAircraft.id}
+                      key={selectedAircraft.id+":"+eventVersion}
                       aircraft={selectedAircraft}
                       company={company}
                       onApproved={() =>
@@ -2118,10 +2121,10 @@ function Tracker() {
                 checks={checks} manage={manageAircraft} editable={canManageMaintenance()}
                 setup={()=>startSetup(selectedAircraft)} maintenance={()=>goToPlane("maintenance-detail")}
                 classify={getMaintenanceStatus} report={canAddDiscrepancy()}
-                flightOpen={showFlightForm} reportOpen={showDiscrepancyForm}
+                reportOpen={showDiscrepancyForm}
                 toggleReport={()=>setShowDiscrepancyForm(v=>!v)}
                 flight={renderFlight()} reportForm={canAddDiscrepancy()&&renderReport()}
-                maintenanceForm={renderMaintenance()} />
+                />
                 : <>              <section className="hero-grid">
                 <div className="card">
                   <div className="eyebrow">AIRCRAFT DASHBOARD</div>
@@ -2293,8 +2296,8 @@ function Tracker() {
 
               {renderMaintenance()}
               </>}
-              <section className="card">
-                <h2 className="section-title">Aircraft Documents</h2>
+              <details className="card" key={selectedAircraft.id} open={!personal}>
+                <summary className="section-title" style={{cursor:"pointer"}}>Aircraft Documents</summary>
 
                 <p className="section-text">
                   Upload annual inspections, invoices, discrepancy photos,
@@ -2353,7 +2356,7 @@ function Tracker() {
                     })}
                   </div>
                 )}
-              </section>
+              </details>
             </>
           )}
 
@@ -2364,8 +2367,8 @@ function Tracker() {
                   <div>
                     <h2 className="section-title">Flight Details</h2>
                     <p className="section-text">
-                      {selectedFlightLog.departure || "—"} →{" "}
-                      {selectedFlightLog.destination || "—"} ·{" "}
+                      {selectedFlightLog.departure?.toUpperCase() || "—"} →{" "}
+                      {selectedFlightLog.destination?.toUpperCase() || "—"} ·{" "}
                       {selectedFlightLog.flight_date || "No date"}
                     </p>
                   </div>
@@ -3012,26 +3015,41 @@ function inPreview(e,end,planHours){
     (e.due_date && e.due_date<=end) || (e.flag.h!==null && e.flag.h<=planHours) ||
     (a && (a.started || !displayDate(a.date) || a.date<=end));
 }
-function OwnerOverview({review,reload,plane,status,issues,events,checks,manage,editable,setup,maintenance,classify,report,flightOpen,reportOpen,toggleReport,flight,reportForm,maintenanceForm}){
-  function jump(id,open){
-    const button=document.getElementById(id);
-    if(!button)return;
-    if(!open)button.click();
-    requestAnimationFrame(()=>button.closest("section")?.scrollIntoView({block:"start"}));
-  }
-  const tones={green:"#50dfa1",red:"#ff8282",yellow:"#ffd071",gray:"#c3d1e4"};
-  const [limits,setLimits]=useState(()=>{
+function readLimits(plane){
+
     try{const v=JSON.parse(localStorage.getItem("ss-plan:"+plane.id));if(Array.isArray(v)&&v.length===4&&v.every(n=>Number.isFinite(n)&&n>0)&&v[0]>v[2]&&v[1]>v[3])return v}catch{}
     return [60,20,30,10]
-  });
+}
+function PlanningSettings({plane,setup}){
+  const [limits,setLimits]=useState(()=>readLimits(plane));
+  return (    <details className="card so-full">
+      <summary style={{cursor:"pointer",fontWeight:700}}>Maintenance settings &amp; setup estimates</summary>
+      <QuickSummary plane={plane} setup={setup}/>
+      <Estimates plane={plane}/>
+      <details style={{marginTop:14}}><summary style={{cursor:"pointer"}}>Planning alerts · {limits[0]} days / {limits[1]} hrs</summary>
+      <p>Either limit triggers an alert. These settings apply to the aircraft dashboard on this device only.</p>
+      <form onSubmit={ev=>{ev.preventDefault();const v=Array.from(new FormData(ev.currentTarget).values(),Number);
+      if(v[0]<=v[2]||v[1]<=v[3])return alert("Planning thresholds must exceed due soon thresholds.");
+      try{localStorage.setItem("ss-plan:"+plane.id,JSON.stringify(v));setLimits(v);ev.currentTarget.closest("details").open=false}catch{alert("Device storage unavailable.")}}}>
+      {["Plan · days","Plan · hrs","Due soon · days","Due soon · hrs"].map((label,i)=><label style={{display:"flex",justifyContent:"space-between",marginBlock:8}} key={label}>{label}<input name={"v"+i} type="number" style={{width:95,padding:8}} min={1} required defaultValue={limits[i]}/></label>)}
+      <button className="small-button">Save thresholds</button></form></details>
+    </details>
+);
+}
+function OwnerOverview({review,reload,plane,status,issues,events,checks,manage,editable,setup,maintenance,classify,report,reportOpen,toggleReport,flight,reportForm}){
+  const tones={green:"#50dfa1",red:"#ff8282",yellow:"#ffd071",gray:"#c3d1e4"};
   const [now,setNow]=useState(new Date());
   useEffect(()=>{const timer=setInterval(()=>setNow(new Date()),60000);return ()=>clearInterval(timer)},[]);
+  const limits=readLimits(plane);
   const rows=events.map(e=>({...e,flag:planFlag(e,plane.current_tach,now,limits)})).sort((a,b)=>
     a.flag.rank-b.flag.rank ||
     (a.due_date||"9999").localeCompare(b.due_date||"9999") ||
     (a.due_tach??Infinity)-(b.due_tach??Infinity));
   const horizon=threeMonthEnd(now);
   const upcoming=rows.filter(e=>inPreview(e,horizon,limits[1]));
+  const byDate=rows.find(e=>e.due_date);
+  const byHours=rows.filter(e=>e.flag.h!=null).sort((a,b)=>a.flag.h-b.flag.h)[0];
+  const next=[...new Set([byDate,byHours].filter(Boolean))];
   const [engineNote,setEngineNote]=useState("Checking engine records");
   const gaps=[status.note,editable?engineNote:"Engine data not checked",rows.some(e=>e.flag.rank===4||e.flag.detail.includes("Missing data"))?"Review maintenance data":""].filter(Boolean);
   const {color:tone,label:badge,message}=recordStatus(issues,events,plane.current_tach,!status.unavailable,now);
@@ -3047,6 +3065,8 @@ function OwnerOverview({review,reload,plane,status,issues,events,checks,manage,e
     .so p{margin-top:10px}.so .so-value{font-size:24px}.so .so-status{padding:7px 13px;border:1px solid;border-radius:24px;font-weight:bold}
     .so-row,.so-bar{border-top:1px solid #ffffff21;padding-top:13px;margin-top:13px}
     .so-row span:last-child{text-align:right}.so button{border-radius:10px;background:#142f51;color:#e5f3ff;border:1px solid #43658a;padding:10px 14px;cursor:pointer;font-weight:700;min-height:42px}
+    .so #ss-flight{background:#65baff;color:#061931;border:1px solid #a0d6ff;font-weight:800;padding-inline:20px}
+    .so #ss-flight:hover{background:#96d2ff}
     .so button:first-child:not(.secondary-button){background:#155cc1;color:white}.so button:hover{border-color:#8acfff}
     .so .so-actions{display:flex;gap:9px;flex-wrap:wrap}.so .so-full{grid-column:1/-1}
     @media(max-width:760px){.so{grid-template-columns:1fr;gap:10px}.so .card{padding:17px}.so h1{font-size:28px}.so .so-value{font-size:20px}.so .so-actions{width:100%}.so button{flex:1}}
@@ -3062,8 +3082,6 @@ function OwnerOverview({review,reload,plane,status,issues,events,checks,manage,e
       {gaps.length>0&&<details style={{marginTop:10}}><summary style={{cursor:"pointer",color:"#bfd2e9"}}>Record details</summary><small>{gaps.join(" · ")}</small></details>}
       <div className="so-bar">
         <div className="so-actions">
-          <button onClick={()=>jump("ss-flight",flightOpen)}>+ Add flight</button>
-
           {editable && status.incomplete && <button onClick={setup}>Complete Aircraft Setup</button>}
         </div>
         <button onClick={manage}>Manage aircraft</button>
@@ -3082,30 +3100,21 @@ function OwnerOverview({review,reload,plane,status,issues,events,checks,manage,e
     <div className="so-full" style={{minWidth:0}}>{flight}</div>
     <section className="card">
       <div className="so-line"><h2>Maintenance · Next 3 months</h2><button onClick={maintenance}>Full schedule →</button></div>
-      <small style={{marginTop:8}}>Through {displayDate(horizon)} · Also shows overdue work, planning alerts and items missing data.</small>
-      {checks.events!==plane.id?<p>Schedule not yet available.</p>:!upcoming.length?<p>No tracked work due in the next 3 months.</p>:upcoming.map(e=>
+      {checks.events!==plane.id?<p>Schedule not yet available.</p>:!upcoming.length?<><p>{rows.length?"No tracked work due in the next 3 months.":"No active maintenance items."}</p>
+      {next.map(e=><div key={e.id} style={{borderTop:"1px solid #ffffff23",marginTop:16,paddingTop:14}}>
+      <small>{next.length===1?"Next service":e===byDate?"Next by date":"Next by tach"}</small>
+      <b>{e.item_name.replace(/ · [a-f0-9]{6}$/i,"")}</b>
+      <small>{[e.due_date&&displayDate(e.due_date),e.flag.h!=null&&e.flag.h+" tach hours remaining"].filter(Boolean).join(" or ")}</small>
+      </div>)}</>:upcoming.map(e=>
         <article key={e.id} style={{borderTop:"1px solid #ffffff23",marginTop:15,paddingTop:15}}>
           <div className="so-line"><b>{e.item_name.replace(/ · [a-f0-9]{6}$/i,"").replace(/ · (left|right) · /i,(_,side)=>" · "+side[0].toUpperCase()+side.slice(1)+" · ")}</b><PlannerBadge e={e}/></div>
           {e.flag.detail.map(line=><small key={line}>{line}</small>)}{e.due_date&&e.due_tach!=null&&<small>Whichever occurs first</small>}
           <Booking e={e} editable={editable} reload={reload}/>
         </article>)}
     </section>
-    <section className="card"><h2>{(ssSaved(plane)?.confirmed ? ssSaved(plane).values : ssMatch(plane)?.values)?.engines==="1"?"Engine":"Engines"} · time since overhaul</h2>
+    <section className="card"><h2>Engines &amp; propellers</h2>
       {editable?<EngineReadings plane={plane} report={setEngineNote}/>:<p>Maintenance access required.</p>}
     </section>
-    <details className="card so-full">
-      <summary style={{cursor:"pointer",fontWeight:700}}>Maintenance settings &amp; setup estimates</summary>
-      {editable&&<QuickSummary plane={plane} setup={setup}/>}
-      <Estimates plane={plane}/>
-      <details style={{marginTop:14}}><summary style={{cursor:"pointer"}}>Planning alerts · {limits[0]} days / {limits[1]} hrs</summary>
-      <p>Either limit triggers an alert. These settings apply to this dashboard on this device only.</p>
-      <form onSubmit={ev=>{ev.preventDefault();const v=Array.from(new FormData(ev.currentTarget).values(),Number);
-      if(v[0]<=v[2]||v[1]<=v[3])return alert("Planning thresholds must exceed due soon thresholds.");
-      try{localStorage.setItem("ss-plan:"+plane.id,JSON.stringify(v));setLimits(v);ev.currentTarget.closest("details").open=false}catch{alert("Device storage unavailable.")}}}>
-      {["Plan · days","Plan · hrs","Due soon · days","Due soon · hrs"].map((label,i)=><label className="so-line" key={label}>{label}<input name={"v"+i} type="number" style={{width:95,padding:8}} min={1} required defaultValue={limits[i]}/></label>)}
-      <button>Save thresholds</button></form></details>
-    </details>
-    {editable&&<div className="so-full" style={{minWidth:0}}>{maintenanceForm}</div>}
   </div>
 }
 
@@ -3370,7 +3379,7 @@ function QuickSummary({plane,setup}){
 
 function newFlightForm(a,logs){
  return {id:crypto.randomUUID(),aircraft_id:a.id,flight_date:isoToday(),pilot:"",copilot:"",
- departure:logs.find(l=>l.aircraft_id===a.id)?.destination||"",destination:"",
+ departure:logs.find(l=>l.aircraft_id===a.id)?.destination?.toUpperCase()||"",destination:"",
  tach_out:a.current_tach??"",hobbs_out:a.ss_config?.hobbs??"",tach_in:"",hobbs_in:"",
  flight_time:"",airframe:"",landings:"",notes:""};
 }
@@ -3401,7 +3410,7 @@ function FlightFields({a,f,set,edit,preview:v,busy}){
  const grid={display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(170px,100%),1fr))",gap:12,marginBlock:14};
  const field=(key,label,type="text",placeholder="")=><label style={{display:"grid",gap:6,minWidth:0}}>{label}
    <input className="input" type={type} step={type==="number"?"any":undefined} min={type==="number"?0:undefined}
-    value={f[key]??""} placeholder={String(placeholder)} onChange={e=>set({...f,[key]:e.target.value})}/></label>;
+    value={f[key]??""} placeholder={String(placeholder)} onChange={e=>set({...f,[key]:["departure","destination"].includes(key)?e.target.value.toUpperCase():e.target.value})}/></label>;
  return <fieldset disabled={busy} style={{border:0,padding:0,minWidth:0,margin:0}}>
   <legend>{edit?"Edit flight":"New flight"} · {a.tail_number}</legend>
   <div style={grid}>{field("flight_date","Flight date","date")}{field("pilot","Pilot")}{field("copilot","Co-pilot")}{field("departure","Departure")}{field("destination","Destination")}{field("landings","Landings","number")}</div>
