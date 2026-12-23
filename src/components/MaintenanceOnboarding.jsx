@@ -1604,7 +1604,21 @@ function CombinedLedger({ extra, refresh, book, aircraft, events, rows, parts, i
         position = c?.position?.trim().toLowerCase();
       const tags = [];
       const basis=e?.component||p.component||r.issue?.category;
-      if(r.issue) tags.push("Discrepancies");
+      if (r.issue) {
+        const category = r.issue.category || "other";
+        const area = new Map([
+          ["airframe", "Airframe"], ["landing_gear", "Airframe"],
+          ["environmental", "Airframe"], ["hydraulic", "Airframe"],
+          ["electrical", "Airframe"], ["fuel", "Airframe"],
+          ["engine", "Engine"], ["propeller", "Propellers"],
+          ["avionics", "Avionics"], ["left_engine", "Left engine"],
+          ["right_engine", "Right engine"],
+        ]).get(category);
+        const text = [name, r.issue.description, r.entry.work].join(" ");
+        const interiorOrBrakes = category === "other" &&
+          /\b(interior|cabin trim|upholstery|brakes?|landing gear)\b/i.test(text);
+        tags.push(area || (interiorOrBrakes ? "Airframe" : "Other"), "Discrepancies");
+      }
       else if (r.entry.area) tags.push(r.entry.area, "Logbook");
       else if (type === "engine")
         tags.push(position ? cap(position) + " engine" : "Engine");
