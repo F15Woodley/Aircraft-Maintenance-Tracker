@@ -270,7 +270,9 @@ function Tracker() {
       B(false);
     }
   }
+  const flightRequest=useRef(0);
   async function loadFlightLogs(aircraftId) {
+    const seq=++flightRequest.current;
     if (!aircraftId) return;
 
     const { data, error } = await supabase
@@ -285,7 +287,7 @@ function Tracker() {
       return;
     }
 
-    setFlightLogs(data || []);
+    if(seq===flightRequest.current)setFlightLogs(data || []);
   }
 
   async function signOut() {
@@ -327,7 +329,8 @@ function Tracker() {
   }
 
   function startEditFlight(flight) {
-    setFlightForm({
+    setAddFlightDiscrepancy(false);
+    setFlightForm({aircraft_id:flight.aircraft_id,
       pilot: flight.pilot || "",
       copilot: flight.copilot || "",
       flight_date: flight.flight_date || "",
@@ -412,6 +415,7 @@ function Tracker() {
     setSetupTarget(plane.id);
     setCompletionId(null);
     setActiveView("maintenance-detail");
+    setFlightLogs([]);
     setDiscrepancies([]);
     setMaintenanceEvents([]);
     setSelectedAircraft(plane);
@@ -510,6 +514,7 @@ function Tracker() {
   }
 
   function openAircraftDashboard(plane) {
+    setFlightLogs([]);
     setDiscrepancies([]);
     setMaintenanceEvents([]);
     setSelectedAircraft(plane);
@@ -956,125 +961,31 @@ function Tracker() {
     );
   }
 
-  async function saveFlightLog() {
-    if (!selectedAircraft?.id) {
-      alert("No aircraft selected.");
-      return;
-    }
-
-    if (!flightForm.flight_date) {
-      alert("Flight date is required.");
-      return;
-    }
-
+  const preview=flightPreview(selectedAircraft,flightForm);
+  useEffect(()=>{
+    setShowFlightForm(false);setEditingFlightId(null);setShowFlightDetails(false);setAddFlightDiscrepancy(false);
+  },[selectedAircraft?.id]);
+  async function saveFlightLog(){
+    const a=selectedAircraft,f=flightForm;
+    if(savingFlight||!a||a.id!==f.aircraft_id)return;
+    if(!f.flight_date||!Number.isInteger(Number(f.landings))||Number(f.landings)<0)return alert("Check flight date and landings.");
+    if(!editingFlightId&&preview.error)return alert(preview.error);
+    if(addFlightDiscrepancy&&!flightDiscrepancyForm.title.trim())return alert("Enter a discrepancy title.");
+    const meta={pilot:f.pilot,copilot:f.copilot||null,flight_date:f.flight_date,departure:f.departure,destination:f.destination,landings:Number(f.landings),notes:f.notes};
     setSavingFlight(true);
-
-    const hobbsOut = flightForm.hobbs_out ? Number(flightForm.hobbs_out) : null;
-    const hobbsIn = flightForm.hobbs_in ? Number(flightForm.hobbs_in) : null;
-    const tachOut = flightForm.tach_out ? Number(flightForm.tach_out) : null;
-    const tachIn = flightForm.tach_in ? Number(flightForm.tach_in) : null;
-
-    const calculatedFlightTime =
-      hobbsOut !== null && hobbsIn !== null
-        ? hobbsIn - hobbsOut
-        : tachOut !== null && tachIn !== null
-          ? tachIn - tachOut
-          : flightForm.flight_time
-            ? Number(flightForm.flight_time)
-            : null;
-
-    const { data: newFlight, error } = await supabase
-      .from("flight_logs")
-      .insert([
-        {
-          aircraft_id: selectedAircraft.id,
-          pilot: flightForm.pilot || null,
-          copilot: flightForm.copilot?.trim()
-            ? flightForm.copilot.trim()
-            : null,
-          flight_date: flightForm.flight_date,
-          departure: flightForm.departure || null,
-          destination: flightForm.destination || null,
-          hobbs_out: hobbsOut,
-          hobbs_in: hobbsIn,
-          tach_out: tachOut,
-          tach_in: tachIn,
-          flight_time: calculatedFlightTime,
-          landings: flightForm.landings ? Number(flightForm.landings) : 0,
-          notes: flightForm.notes || null,
-        },
-      ])
-      .select()
-      .single();
-
-    if (error) {
-      setSavingFlight(false);
-      alert(error.message);
-      return;
-    }
-
-    if (addFlightDiscrepancy && flightDiscrepancyForm.title.trim()) {
-      const isRed =
-        flightDiscrepancyForm.severity === "red" ||
-        flightDiscrepancyForm.is_grounding;
-
-      const { error: discrepancyError } = await supabase
-        .from("aircraft_discrepancies")
-        .insert({
-          company_id: company.id,
-          aircraft_id: selectedAircraft.id,
-          flight_log_id: newFlight.id,
-          title: flightDiscrepancyForm.title.trim(),
-          description: flightDiscrepancyForm.description.trim(),
-          category: flightDiscrepancyForm.category,
-          severity: isRed ? "red" : flightDiscrepancyForm.severity,
-          is_grounding: flightDiscrepancyForm.is_grounding,
-          status: "open",
-        });
-
-      if (discrepancyError) {
-        setSavingFlight(false);
-        alert(discrepancyError.message);
-        return;
+    try{
+      const {data,error}=editingFlightId
+        ? await supabase.from("flight_logs").update(meta).eq("id",editingFlightId).eq("aircraft_id",a.id).select("id").single()
+        : await supabase.rpc("ss_log_flight",{p:{...meta,...preview.payload,id:f.id,aircraft_id:a.id,issue:addFlightDiscrepancy?flightDiscrepancyForm:null}});
+      if(error)throw error;
+      if(!editingFlightId){
+        setSelectedAircraft(old=>old?.id===a.id?data:old);
+        setAircraft(old=>old.map(row=>row.id===a.id?data:row));
       }
+    }catch(e){
+      setSavingFlight(false);alert((e.message||"Unable to confirm save.")+" Check the log before retrying.");return;
     }
-
-    const updatedTach = tachIn !== null ? tachIn : null;
-
-    const updatedTotalTime =
-      calculatedFlightTime !== null && selectedAircraft.total_time != null
-        ? Number(selectedAircraft.total_time) +
-          Number(calculatedFlightTime)
-        : selectedAircraft.total_time;
-
-    if (updatedTach !== null || calculatedFlightTime !== null) {
-      const { error: aircraftUpdateError } = await supabase
-        .from("aircraft")
-        .update({
-          current_tach:
-            updatedTach !== null ? updatedTach : selectedAircraft.current_tach,
-          total_time: updatedTotalTime,
-        })
-        .eq("id", selectedAircraft.id);
-
-      if (aircraftUpdateError) {
-        setSavingFlight(false);
-        alert(aircraftUpdateError.message);
-        return;
-      }
-
-      setSelectedAircraft({
-        ...selectedAircraft,
-        current_tach:
-          updatedTach !== null ? updatedTach : selectedAircraft.current_tach,
-        total_time: updatedTotalTime,
-      });
-
-      loadAircraft(company.id);
-    }
-
-    /* THEN YOUR EXISTING RESET CODE CONTINUES */
-
+    setEditingFlightId(null);
     setFlightForm({
       pilot: "",
       copilot: "",
@@ -1832,24 +1743,18 @@ function Tracker() {
                   <div>
                     <h2 className="section-title">Flight Log</h2>
                     <p className="section-text">
-                      Recent sorties, flight hours, landings, and crew tracking.
+                      Recent flights, flight hours, landings, and crew tracking.
                     </p>
                   </div>
 
                   <button id="ss-flight"
                     className="small-button"
                     onClick={() => {
-                      const latestFlight = flightLogs[0];
-
-                      if (!showFlightForm && latestFlight) {
-                        setFlightForm((prev) => ({
-                          ...prev,
-                          hobbs_out: latestFlight.hobbs_in || "",
-                          tach_out: latestFlight.tach_in || "",
-                          departure: latestFlight.destination || "",
-                        }));
+                      if(!showFlightForm){
+                        setEditingFlightId(null);setAddFlightDiscrepancy(false);
+                        setFlightDiscrepancyForm({title:"",description:"",category:"other",severity:"yellow",is_grounding:false});
+                        setFlightForm(newFlightForm(selectedAircraft,flightLogs));
                       }
-
                       setShowFlightForm(!showFlightForm);
                     }}
                   >
@@ -1859,162 +1764,17 @@ function Tracker() {
 
                 {showFlightForm && (
                   <>
-                    <div className="flight-form-grid">
-                      <input
-                        className="input"
-                        placeholder="Pilot"
-                        value={flightForm.pilot}
-                        onChange={(e) =>
-                          setFlightForm({
-                            ...flightForm,
-                            pilot: e.target.value,
-                          })
-                        }
-                      />
-
-                      <input
-                        className="input"
-                        placeholder="Co-Pilot"
-                        value={flightForm.copilot}
-                        onChange={(e) =>
-                          setFlightForm({
-                            ...flightForm,
-                            copilot: e.target.value,
-                          })
-                        }
-                      />
-
-                      <input
-                        className="input"
-                        type="date"
-                        value={flightForm.flight_date}
-                        onChange={(e) =>
-                          setFlightForm({
-                            ...flightForm,
-                            flight_date: e.target.value,
-                          })
-                        }
-                      />
-
-                      <input
-                        className="input"
-                        placeholder="Departure"
-                        value={flightForm.departure}
-                        onChange={(e) =>
-                          setFlightForm({
-                            ...flightForm,
-                            departure: e.target.value.toUpperCase(),
-                          })
-                        }
-                      />
-
-                      <input
-                        className="input"
-                        placeholder="Destination"
-                        value={flightForm.destination}
-                        onChange={(e) =>
-                          setFlightForm({
-                            ...flightForm,
-                            destination: e.target.value.toUpperCase(),
-                          })
-                        }
-                      />
-
-                      <input
-                        className="input"
-                        placeholder="Hobbs Out"
-                        value={flightForm.hobbs_out}
-                        onChange={(e) =>
-                          setFlightForm({
-                            ...flightForm,
-                            hobbs_out: e.target.value,
-                          })
-                        }
-                      />
-
-                      <input
-                        className="input"
-                        placeholder="Hobbs In"
-                        value={flightForm.hobbs_in}
-                        onChange={(e) =>
-                          setFlightForm({
-                            ...flightForm,
-                            hobbs_in: e.target.value,
-                          })
-                        }
-                      />
-
-                      <input
-                        className="input"
-                        placeholder="Tach Out"
-                        value={flightForm.tach_out}
-                        onChange={(e) =>
-                          setFlightForm({
-                            ...flightForm,
-                            tach_out: e.target.value,
-                          })
-                        }
-                      />
-
-                      <input
-                        className="input"
-                        placeholder="Tach In"
-                        value={flightForm.tach_in}
-                        onChange={(e) =>
-                          setFlightForm({
-                            ...flightForm,
-                            tach_in: e.target.value,
-                          })
-                        }
-                      />
-
-                      <input
-                        className="input"
-                        placeholder="Flight Hours"
-                        value={flightForm.flight_time}
-                        onChange={(e) =>
-                          setFlightForm({
-                            ...flightForm,
-                            flight_time: e.target.value,
-                          })
-                        }
-                      />
-
-                      <input
-                        className="input"
-                        placeholder="Landings"
-                        value={flightForm.landings}
-                        onChange={(e) =>
-                          setFlightForm({
-                            ...flightForm,
-                            landings: e.target.value,
-                          })
-                        }
-                      />
-
-                      <textarea
-                        className="input"
-                        placeholder="Notes"
-                        value={flightForm.notes}
-                        onChange={(e) =>
-                          setFlightForm({
-                            ...flightForm,
-                            notes: e.target.value,
-                          })
-                        }
-                      />
-                    </div>
-
+                    <FlightFields a={selectedAircraft} f={flightForm} set={setFlightForm} edit={!!editingFlightId} preview={preview} busy={savingFlight}/>
                     <div className="flight-form-actions">
                       <button
                         className="primary-button"
                         onClick={saveFlightLog}
                         disabled={savingFlight}
                       >
-                        {savingFlight ? "Saving..." : "Save Flight"}
+                        {savingFlight ? "Saving..." : editingFlightId?"Save changes":"Save Flight"}
                       </button>
 
-                      <button
+                      {!editingFlightId&&<button
                         className="secondary-button flight-discrepancy-button"
                         type="button"
                         onClick={() =>
@@ -2024,7 +1784,7 @@ function Tracker() {
                         {addFlightDiscrepancy
                           ? "Remove Discrepancy"
                           : "+ Add Discrepancy to Flight"}
-                      </button>
+                      </button>}
                     </div>
                   </>
                 )}
@@ -2032,7 +1792,7 @@ function Tracker() {
                 {addFlightDiscrepancy && (
                   <div className="collapsible-form">
                     <div className="form-grid">
-                      <input
+                      <label>Discrepancy title<input
                         className="input"
                         placeholder="Discrepancy Title"
                         value={flightDiscrepancyForm.title}
@@ -2042,9 +1802,9 @@ function Tracker() {
                             title: e.target.value,
                           })
                         }
-                      />
+                      /></label>
 
-                      <select
+                      <label>Category<select
                         className="input"
                         value={flightDiscrepancyForm.category}
                         onChange={(e) =>
@@ -2062,9 +1822,9 @@ function Tracker() {
                         <option value="landing_gear">Landing Gear</option>
                         <option value="fuel">Fuel System</option>
                         <option value="other">Other</option>
-                      </select>
+                      </select></label>
 
-                      <select
+                      <label>Severity<select
                         className="input"
                         value={flightDiscrepancyForm.severity}
                         onChange={(e) =>
@@ -2078,10 +1838,10 @@ function Tracker() {
                         <option value="red">
                           Red — Grounding / Do Not Fly
                         </option>
-                      </select>
+                      </select></label>
                     </div>
 
-                    <textarea
+                    <label>Description<textarea
                       className="input textarea"
                       placeholder="Describe discrepancy from this flight..."
                       value={flightDiscrepancyForm.description}
@@ -2091,7 +1851,7 @@ function Tracker() {
                           description: e.target.value,
                         })
                       }
-                    />
+                    /></label>
                   </div>
                 )}
 
@@ -2675,7 +2435,7 @@ function Tracker() {
                   </div>
 
                   <div>
-                    <strong>Flight Time</strong>
+                    <strong>Airframe increment</strong><p>{selectedFlightLog.ss_airframe_hours??"—"} hrs</p><strong>Flight Time</strong>
                     <p>{selectedFlightLog.flight_time || "—"} hrs</p>
                   </div>
 
@@ -3607,4 +3367,60 @@ function QuickSummary({plane,setup}){
     <p>Review as applicable: {topics.join(" · ")}.</p>
     <button className="secondary-button" onClick={setup}>Review maintenance plan</button>
   </details>
+}
+
+function newFlightForm(a,logs){
+ return {id:crypto.randomUUID(),aircraft_id:a.id,flight_date:isoToday(),pilot:"",copilot:"",
+ departure:logs.find(l=>l.aircraft_id===a.id)?.destination||"",destination:"",
+ tach_out:a.current_tach??"",hobbs_out:a.ss_config?.hobbs??"",tach_in:"",hobbs_in:"",
+ flight_time:"",airframe:"",landings:"",notes:""};
+}
+function flightPreview(a,f){
+ const mode=a?.ss_config?.meterMode||"Tach", meters=mode==="Both"?["tach","hobbs"]:[mode.toLowerCase()];
+ const delta={},payload={mode,previous_total:a?.total_time??null};
+ let error="";
+ for(const k of meters){
+   const start=quickMeter(f[k+"_out"]),end=quickMeter(f[k+"_in"]),prior=k==="tach"?a?.current_tach:a?.ss_config?.hobbs;
+   const name=k==="tach"?"Tach":"Hobbs";
+   if(!Number.isFinite(start)||!Number.isFinite(end))error||="Enter both "+name+" readings.";
+   else if(end<start)error=name+" end cannot be below start.";
+   else if(prior!=null&&Number(prior)!==start)error=name+" start must match the saved reading. Check aircraft details.";
+   else{
+     delta[k]=Number((end-start).toFixed(6));
+     payload[k+"_out"]=start;payload[k+"_in"]=end;
+   }
+ }
+ const suggested=delta.hobbs??delta.tach;
+ payload.flight_time=quickMeter(f.flight_time)??suggested;
+ payload.ss_airframe_hours=quickMeter(f.airframe);
+ if(!(payload.flight_time>0))error||="Enter positive flight hours.";
+ if(!Number.isFinite(payload.ss_airframe_hours)&&(a?.total_time!=null||payload.ss_airframe_hours!=null))error||="Enter the airframe hours to add.";
+ const total=a?.total_time!=null&&Number.isFinite(payload.ss_airframe_hours)?Number((Number(a.total_time)+payload.ss_airframe_hours).toFixed(6)):null;
+ return {meters,delta,payload,total,error,suggested};
+}
+function FlightFields({a,f,set,edit,preview:v,busy}){
+ const grid={display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(170px,100%),1fr))",gap:12,marginBlock:14};
+ const field=(key,label,type="text",placeholder="")=><label style={{display:"grid",gap:6,minWidth:0}}>{label}
+   <input className="input" type={type} step={type==="number"?"any":undefined} min={type==="number"?0:undefined}
+    value={f[key]??""} placeholder={String(placeholder)} onChange={e=>set({...f,[key]:e.target.value})}/></label>;
+ return <fieldset disabled={busy} style={{border:0,padding:0,minWidth:0,margin:0}}>
+  <legend>{edit?"Edit flight":"New flight"} · {a.tail_number}</legend>
+  <div style={grid}>{field("flight_date","Flight date","date")}{field("pilot","Pilot")}{field("copilot","Co-pilot")}{field("departure","Departure")}{field("destination","Destination")}{field("landings","Landings","number")}</div>
+  {edit?<p>Editing flight details leaves meter readings and accumulated hours unchanged.</p>:<>
+   {v.meters.map(k=>{
+    const label=k==="tach"?"Tach":"Hobbs";
+    return <div key={k} style={grid}>{field(k+"_out",label+" start","number")}{field(k+"_in",label+" end","number")}
+      <div style={{alignSelf:"center"}}>{label} elapsed<br/><strong>{v.delta[k]??"—"} h</strong></div></div>
+   })}
+   <div style={grid}>{field("flight_time","Flight hours","number",v.suggested??"")}
+   {field("airframe","Airframe hours to add","number","Enter increment")}</div>
+   <small>Blank flight hours use {v.meters.includes("hobbs")?"Hobbs":"tach"} elapsed time. Enter airframe time separately.</small>
+   <div aria-live="polite" style={{background:"#132949",padding:16,borderRadius:12,marginBlock:14}}>
+    <strong>After saving · {a.tail_number}</strong>
+    <p>{v.meters.map(k=>(k==="tach"?"Tach ":"Hobbs ")+(v.payload[k+"_in"]??"—")).join(" · ")} · Airframe total {a.total_time==null?"unknown (no baseline)":v.total??"—"} · Flight hours {v.payload.flight_time??"—"}</p>
+    {v.error&&<small style={{color:"#ffd071"}}>{v.error}</small>}
+   </div>
+  </>}
+  <label>Notes<textarea className="input" style={{display:"block",width:"100%"}} value={f.notes} onChange={e=>set({...f,notes:e.target.value})}/></label>
+ </fieldset>
 }
